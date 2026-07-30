@@ -481,6 +481,37 @@ Constraints:
 - Each path's evidence retains every edge's factor values, for rendering and for the
   prediction log.
 
+### 8.1 Multiple champions, and corroborating evidence
+
+Two distinct things, both common in practice, both changing the output.
+
+**Corroboration: one pair, several independent overlaps.** Our person may connect to the
+same target through more than one shared history — worked together at Stripe *and* went
+through the same MBA cohort. Taking only the strongest of those discards real evidence.
+Parallel edges between the same pair combine by noisy-OR:
+
+```
+p_combined = 1 − Π (1 − pᵢ · wᵢ)
+```
+
+`wᵢ` discounts each additional edge (`1.0, 0.7, 0.5, 0.35`) because the signals are
+correlated rather than independent — people follow former colleagues into new companies
+and into the same programmes, so a second overlap is not a second independent draw. The
+discount is a deliberate hedge against overcounting; a pure noisy-OR would overstate.
+
+This does not disturb the shortest-path framing: parallel edges are reduced to one
+effective edge first, then ranking proceeds as before.
+
+**Champion diversity: several people who can help.** For any real account, more than one
+of our people usually has a path. That is the product's actual strength — a rep with three
+possible askers is far likelier to get an intro than one with a single asker — so the
+output must surface distinct champions rather than one champion's many routes.
+
+Ranking therefore caps paths per champion (default 2) before applying the display limit,
+and reports the champion count explicitly. Without the cap, five ranked paths can be one
+person via five different colleagues, which looks like five options and is really one.
+With it, the rep sees who they can ask, and only then how each of those people gets there.
+
 ## 9. Output and product rules
 
 **A floor.** Below `0.15`, show nothing and say *"no strong path into this account."*
