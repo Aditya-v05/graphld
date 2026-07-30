@@ -50,6 +50,38 @@ describe('classifyResponse', () => {
     expect(classifyResponse({ status: 301, contentType: null, body: '' })).toBe('auth');
     expect(classifyResponse({ status: 302, contentType: null, body: '' })).toBe('auth');
   });
+
+  it('classifies a JSON-enveloped HTML interstitial containing a strong marker as auth', () => {
+    const body = '{"html":"<html>...Just a moment...cf-challenge...</html>"}';
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('auth');
+  });
+
+  it('classifies a properly quoted bare JSON string equal to a weak marker as auth', () => {
+    // '"just a moment"' parses as valid JSON (a top-level scalar), but a bare
+    // scalar is an anomalous shape for these providers, so the weak-marker gate
+    // must still open here. This is the case the parseability-only gate got wrong.
+    const body = JSON.stringify('just a moment');
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('auth');
+  });
+
+  it('classifies an unquoted, syntactically invalid weak-marker body as auth', () => {
+    // Not valid JSON at all. Redundant with the unparseable arm today, but pins
+    // that arm so a future refactor of looksLikeDataResponse cannot drop it.
+    const body = 'just a moment';
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('auth');
+  });
+
+  it('does not classify 304 as auth', () => {
+    expect(classifyResponse({ status: 304, contentType: 'application/json', body: '{}' })).not.toBe('auth');
+  });
+
+  it('classifies a literal null body with no marker as ok', () => {
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body: 'null' })).toBe('ok');
+  });
+
+  it('classifies a bare numeric body with no marker as ok', () => {
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body: '123' })).toBe('ok');
+  });
 });
 
 describe('assertNotEmpty', () => {

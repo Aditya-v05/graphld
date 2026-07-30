@@ -51,6 +51,24 @@ describe('cacheKey', () => {
     class Filter { constructor(public x: number) {} }
     expect(() => cacheKey('apollo', { a: new Filter(1) })).toThrow(TypeError);
   });
+
+  it('throws rather than silently ignoring a symbol-keyed property', () => {
+    const sym = Symbol('marker');
+    const payload: Record<string | symbol, unknown> = { a: 1 };
+    payload[sym] = 'distinguishing value';
+    expect(() => cacheKey('apollo', payload)).toThrow(TypeError);
+  });
+
+  it('throws TypeError, not RangeError, for an invalid Date', () => {
+    let caught: unknown;
+    try {
+      cacheKey('apollo', { a: new Date('garbage') });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(TypeError);
+    expect(caught).not.toBeInstanceOf(RangeError);
+  });
 });
 
 describe('DiskCache', () => {

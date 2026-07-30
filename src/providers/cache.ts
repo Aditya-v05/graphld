@@ -24,7 +24,14 @@ function stableStringify(value: unknown): string {
 
   if (typeof value !== 'object') return JSON.stringify(value) ?? 'null';
 
-  if (value instanceof Date) return `"Date:${value.toISOString()}"`;
+  if (value instanceof Date) {
+    // An invalid date would throw RangeError from toISOString, breaking the
+    // TypeError contract every other guard here uses.
+    if (Number.isNaN(value.getTime())) {
+      throw new TypeError('cache key payload contains an invalid Date');
+    }
+    return `"Date:${value.toISOString()}"`;
+  }
 
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
 
@@ -36,6 +43,15 @@ function stableStringify(value: unknown): string {
     throw new TypeError(
       `cache key payload contains a non-plain object (${value.constructor?.name ?? 'unknown'}); ` +
         `its state is not enumerable and distinct values would collide silently`,
+    );
+  }
+
+  // Object.entries ignores symbol keys, so two payloads differing only in a
+  // symbol-keyed property would hash identically — a silent collision of exactly
+  // the kind the guards above exist to prevent.
+  if (Object.getOwnPropertySymbols(value).length > 0) {
+    throw new TypeError(
+      'cache key payload contains symbol-keyed properties, which are not hashable',
     );
   }
 
