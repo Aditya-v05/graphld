@@ -52,6 +52,25 @@ describe('canonicalSlug', () => {
     expect(canonicalSlug('https://evil.com/redirect?to=linkedin.com/in/jane')).toBeNull();
   });
 
+  it('rejects linkedin.com appearing as a path segment under another host', () => {
+    // A substring match accepts these; only real host parsing rejects them.
+    expect(canonicalSlug('https://example.com/linkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://evil.com//linkedin.com/in/jane')).toBeNull();
+  });
+
+  it('rejects a profile url embedded in a query parameter', () => {
+    expect(canonicalSlug('https://example.com/track?redirect=https://linkedin.com/in/jane'))
+      .toBeNull();
+  });
+
+  it('accepts a userinfo prefix on the real host', () => {
+    expect(canonicalSlug('https://user@linkedin.com/in/jane')).toBe('jane');
+  });
+
+  it('accepts a protocol-relative url', () => {
+    expect(canonicalSlug('//linkedin.com/in/jane')).toBe('jane');
+  });
+
   it('returns null for a company url', () => {
     expect(canonicalSlug('https://www.linkedin.com/company/acme')).toBeNull();
   });
