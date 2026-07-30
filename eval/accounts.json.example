@@ -1,0 +1,16 @@
+[
+  {
+    "label": "acme-vp-sales",
+    "targetUrl": "https://www.linkedin.com/in/REPLACE-target-slug/",
+    "targetDomain": "acme.com",
+    "expectedChampionSlugs": ["REPLACE-colleague-slug"],
+    "note": "Rep says Dev knows their VP Eng from Stripe. Confirmed verbally 2026-07-30."
+  },
+  {
+    "label": "globex-cto",
+    "targetUrl": "https://www.linkedin.com/in/REPLACE-target-slug-2/",
+    "targetDomain": "globex.com",
+    "expectedChampionSlugs": ["REPLACE-colleague-slug-2", "REPLACE-colleague-slug-3"],
+    "note": "Two colleagues claim a path; both should surface."
+  }
+]

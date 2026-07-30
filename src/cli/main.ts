@@ -1,0 +1,203 @@
+#!/usr/bin/env node
+import { loadAppConfig, requireEnv } from '../config.js';
+import { loadScoringConfig } from '../score/config.js';
+import { loadAliases } from '../entities.js';
+import { DiskCache } from '../providers/cache.js';
+import { ApolloClient } from '../providers/apollo.js';
+import { HarvestClient } from '../providers/harvest.js';
+import { LlmClient } from '../providers/llm.js';
+import { openDb } from '../store/db.js';
+import { loadPeople } from '../store/people.js';
+import { indexCompany, type IndexDeps } from '../pipeline/index-company.js';
+import { lookup } from '../pipeline/lookup.js';
+import { loadEvalCases, evaluateCase, renderEvalReport } from './eval.js';
+import { AuthExpiredError } from '../providers/errors.js';
+
+const USAGE = `graphld
+
+  graphld auth:check
+  graphld index  --domain <ourco.com> --company-url <linkedin company url>
+  graphld lookup --url <target linkedin profile url> --domain <target.com> [--limit N]
+  graphld eval
+  graphld help
+`;
+
+const KNOWN_COMMANDS = new Set(['auth:check', 'index', 'lookup', 'eval']);
+
+function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
+function required(name: string): string {
+  const v = arg(name);
+  if (!v) {
+    console.error(`missing --${name}\n\n${USAGE}`);
+    process.exit(2);
+  }
+  return v;
+}
+
+function isoNow(): string {
+  return new Date().toISOString();
+}
+
+function yearMonthNow(): { year: number; month: number } {
+  const d = new Date();
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
+}
+
+/** One alias map merged from both files — `resolveEntityId` takes a single map keyed by name. */
+function loadMergedAliases(): Record<string, string> {
+  return {
+    ...loadAliases('data/org-aliases.json'),
+    ...loadAliases('data/school-aliases.json'),
+  };
+}
+
+async function main(): Promise<void> {
+  const command = process.argv[2];
+
+  // `help` needs no credentials and no config file at all — it must work
+  // even before .env exists.
+  if (!command || command === 'help' || command === '--help') {
+    console.log(USAGE);
+    return;
+  }
+
+  if (!KNOWN_COMMANDS.has(command)) {
+    console.error(`unknown command ${command}\n\n${USAGE}`);
+    process.exit(2);
+    return;
+  }
+
+  const app = loadAppConfig();
+  const cache = new DiskCache('cache');
+
+  const apollo = new ApolloClient({
+    cookie: requireEnv('APOLLO_COOKIE'),
+    csrfToken: requireEnv('APOLLO_CSRF_TOKEN'),
+    cache,
+    minDelayMs: app.pacing.minDelayMs,
+    jitterMs: app.pacing.jitterMs,
+  });
+
+  if (command === 'auth:check') {
+    const r = await apollo.authCheck();
+    if (r.ok) {
+      console.log('Apollo session is alive.');
+      return;
+    }
+    console.error(r.reason);
+    process.exit(1);
+    return;
+  }
+
+  // Every remaining command touches many profiles, so session liveness is
+  // asserted up front: a dead session fails at profile one, not four hundred.
+  const check = await apollo.authCheck();
+  if (!check.ok) {
+    console.error(check.reason);
+    process.exit(1);
+    return;
+  }
+
+  const harvest = new HarvestClient({ token: requireEnv('HARVEST_API_KEY'), cache });
+  const llm = new LlmClient({
+    deployment: app.azure.deployment,
+    cache,
+    apiKey: requireEnv('AZURE_OPENAI_API_KEY'),
+    endpoint: app.azure.endpoint,
+    apiVersion: app.azure.apiVersion,
+  });
+
+  const deps: IndexDeps = {
+    apollo,
+    harvest,
+    llm,
+    db: openDb('data/graphld.db'),
+    aliases: loadMergedAliases(),
+    now: yearMonthNow(),
+    fetchedAt: isoNow(),
+  };
+
+  if (command === 'index') {
+    const r = await indexCompany(deps, {
+      domain: required('domain'),
+      companyUrl: required('company-url'),
+      side: 'internal',
+    });
+
+    console.log(`indexed ${r.indexed} people\n`);
+    console.log('coverage:');
+    console.log(`  apollo:  ${r.coverage.apolloPeople} people, ${r.coverage.apolloWithUrl} with usable url`);
+    console.log(`  harvest: ${r.coverage.harvestPeople} people, ${r.coverage.harvestWithUrl} with usable url`);
+    console.log(`  union:   ${r.coverage.unionUrls}`);
+    console.log(
+      `  apollo adds ${r.coverage.apolloOnlyUrls} (${r.coverage.apolloIncrementalPct.toFixed(1)}% of union)`,
+    );
+    if (r.coverage.apolloIncrementalPct < 5) {
+      console.log('  -> under 5%: consider dropping Apollo from our-side indexing.');
+    }
+    if (r.unresolvedEntities.length > 0) {
+      console.log(
+        `\n${r.unresolvedEntities.length} unresolved entity names ` +
+          `(add high-frequency ones to data/org-aliases.json or data/school-aliases.json):`,
+      );
+      for (const name of r.unresolvedEntities.slice(0, 25)) console.log(`  ${name}`);
+    }
+    return;
+  }
+
+  if (command === 'lookup') {
+    const limitRaw = arg('limit');
+    const r = await lookup(
+      { ...deps, cfg: loadScoringConfig(), app },
+      {
+        targetUrl: required('url'),
+        targetDomain: required('domain'),
+        ...(limitRaw !== undefined ? { limit: Number(limitRaw) } : {}),
+      },
+    );
+    console.log(r.rendered);
+    if (r.skipped > 0) {
+      console.log(
+        `\n(${r.skipped} eligible roster members were not enriched — raise pruning.max_enrich to widen.)`,
+      );
+    }
+    return;
+  }
+
+  if (command === 'eval') {
+    const cases = loadEvalCases();
+    const cfg = loadScoringConfig();
+
+    // Our-side slugs are needed to grade every case, so resolve them once.
+    const slugById = new Map<string, string | null>(
+      loadPeople(deps.db, 'internal').map((p) => [p.id, p.linkedinSlug]),
+    );
+    const slugOf = (id: string): string | null => slugById.get(id) ?? null;
+
+    const outcomes = [];
+    for (const c of cases) {
+      const r = await lookup(
+        { ...deps, cfg, app },
+        { targetUrl: c.targetUrl, targetDomain: c.targetDomain },
+      );
+      outcomes.push(evaluateCase(c, r.result, slugOf));
+    }
+    console.log(renderEvalReport(cases, outcomes));
+    return;
+  }
+}
+
+try {
+  await main();
+} catch (err) {
+  if (err instanceof AuthExpiredError) {
+    console.error(err.message);
+    process.exit(1);
+  } else {
+    throw err;
+  }
+}

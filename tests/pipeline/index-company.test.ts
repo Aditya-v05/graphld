@@ -1,0 +1,237 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { indexCompany, type IndexDeps } from '../../src/pipeline/index-company.js';
+import { openDb } from '../../src/store/db.js';
+import { loadPeople } from '../../src/store/people.js';
+import { DiskCache } from '../../src/providers/cache.js';
+import { LlmClient } from '../../src/providers/llm.js';
+
+let root: string;
+let db: ReturnType<typeof openDb>;
+
+const NOW = { year: 2026, month: 7 };
+const FETCHED = '2026-07-30T00:00:00.000Z';
+
+const APOLLO_RAW = {
+  people: [
+    {
+      id: 'a1',
+      name: 'Mira Salvi',
+      title: 'VP Marketing',
+      linkedin_url: 'https://www.linkedin.com/in/mira-salvi-99/',
+      organization_name: 'Ourco',
+      departments: ['marketing'],
+      seniority: 'vp',
+      account: { name: 'Ourco', domain: 'ourco.com', estimated_num_employees: 480 },
+    },
+    {
+      id: 'a2',
+      name: 'Noor Haddad',
+      title: 'Warehouse Supervisor',
+      linkedin_url: null,
+      organization_name: 'Ourco',
+      account: { name: 'Ourco', domain: 'ourco.com', estimated_num_employees: 480 },
+    },
+    {
+      id: 'a3',
+      name: 'Only In Apollo',
+      title: 'Account Executive',
+      linkedin_url: 'https://www.linkedin.com/in/only-in-apollo-7/',
+      organization_name: 'Ourco',
+      departments: ['sales'],
+      seniority: 'entry',
+      account: { name: 'Ourco', domain: 'ourco.com', estimated_num_employees: 480 },
+    },
+  ],
+};
+
+const HARVEST_EMPLOYEES = [
+  { id: 'ACoAAA1', name: 'Mira Salvi', linkedinUrl: 'https://www.linkedin.com/in/mira-salvi-99/' },
+  { id: 'ACoAAA2', name: 'Dev Sharma', linkedinUrl: 'https://www.linkedin.com/in/dev-sharma-12/' },
+];
+
+const HARVEST_PROFILES = [
+  {
+    id: 'ACoAAA2',
+    publicIdentifier: 'dev-sharma-12',
+    linkedinUrl: 'https://www.linkedin.com/in/dev-sharma-12/',
+    name: 'Dev Sharma',
+    location: { city: 'Bengaluru', country: 'India' },
+    experience: [
+      {
+        companyName: 'Ourco',
+        companyDomain: 'ourco.com',
+        position: 'Senior Engineer',
+        startDate: 'Jan 2021',
+        endDate: 'Present',
+      },
+    ],
+    education: [],
+  },
+  {
+    id: 'ACoAAA1',
+    publicIdentifier: 'mira-salvi-99',
+    linkedinUrl: 'https://www.linkedin.com/in/mira-salvi-99/',
+    name: 'Mira Salvi',
+    location: { city: 'Bengaluru', country: 'India' },
+    experience: [
+      { companyName: 'Stripe', position: 'Engineering Manager, Payments', startDate: 'Jan 2018', endDate: 'Mar 2020' },
+      { companyName: 'Ourco', companyDomain: 'ourco.com', position: 'VP Marketing', startDate: 'Apr 2020', endDate: 'Present' },
+    ],
+    education: [{ schoolName: 'MIT', degree: 'MBA', fieldOfStudy: 'Business', period: '2014 - 2016' }],
+  },
+  {
+    id: 'ACoAAA3',
+    publicIdentifier: 'only-in-apollo-7',
+    linkedinUrl: 'https://www.linkedin.com/in/only-in-apollo-7/',
+    name: 'Only In Apollo',
+    location: null,
+    experience: [
+      { companyName: 'Ourco', position: 'Account Executive', startDate: 'Feb 2023', endDate: 'Present' },
+    ],
+    education: [],
+  },
+];
+
+function makeDeps(): { deps: IndexDeps; calls: string[] } {
+  const cache = new DiskCache(join(root, 'cache'));
+  const calls: string[] = [];
+
+  const apollo = {
+    async search(_body: Record<string, unknown>, _ctx: string) {
+      calls.push('apollo.search');
+      return APOLLO_RAW;
+    },
+  } as unknown as IndexDeps['apollo'];
+
+  const harvest = {
+    async companyEmployees(_c: string, _m: number) {
+      calls.push('harvest.employees');
+      return HARVEST_EMPLOYEES;
+    },
+    async profiles(urls: string[]) {
+      calls.push(`harvest.profiles:${urls.length}`);
+      return HARVEST_PROFILES;
+    },
+  } as unknown as IndexDeps['harvest'];
+
+  const llm = new LlmClient({ deployment: 'd', cache, chat: async () => JSON.stringify({ results: [] }) });
+
+  return {
+    deps: {
+      apollo,
+      harvest,
+      llm,
+      db,
+      aliases: { stripe: 'company:stripe', mit: 'school:mit' },
+      now: NOW,
+      fetchedAt: FETCHED,
+    },
+    calls,
+  };
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'graphld-index-'));
+  db = openDb(':memory:');
+});
+afterEach(() => {
+  db.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+const opts = {
+  domain: 'ourco.com',
+  companyUrl: 'https://www.linkedin.com/company/ourco',
+  side: 'internal' as const,
+};
+
+describe('indexCompany — orchestration', () => {
+  it('calls both indexers and then enriches the union once', async () => {
+    const { deps, calls } = makeDeps();
+    await indexCompany(deps, opts);
+    expect(calls).toContain('apollo.search');
+    expect(calls).toContain('harvest.employees');
+    expect(calls.filter((c) => c.startsWith('harvest.profiles'))).toHaveLength(1);
+  });
+
+  it('enriches the deduplicated union of both indexers, not either alone', async () => {
+    const { deps, calls } = makeDeps();
+    await indexCompany(deps, opts);
+    // mira (both), dev (harvest only), only-in-apollo (apollo only) = 3
+    expect(calls.find((c) => c.startsWith('harvest.profiles'))).toBe('harvest.profiles:3');
+  });
+
+  it('persists people with the requested side', async () => {
+    const { deps } = makeDeps();
+    await indexCompany(deps, opts);
+    const stored = loadPeople(db, 'internal');
+    expect(stored.length).toBeGreaterThan(0);
+    expect(stored.every((p) => p.side === 'internal')).toBe(true);
+  });
+
+  it('deduplicates the person present in both indexers', async () => {
+    const { deps } = makeDeps();
+    await indexCompany(deps, opts);
+    const mira = loadPeople(db, 'internal').filter((p) => p.name === 'Mira Salvi');
+    expect(mira).toHaveLength(1);
+  });
+
+  it('keeps the deep history from harvest on the merged record', async () => {
+    const { deps } = makeDeps();
+    await indexCompany(deps, opts);
+    const mira = loadPeople(db, 'internal').find((p) => p.name === 'Mira Salvi')!;
+    expect(mira.affiliations.some((a) => a.entityId === 'company:stripe')).toBe(true);
+    expect(mira.affiliations.some((a) => a.entityKind === 'school' && a.entityId === 'school:mit')).toBe(true);
+  });
+
+  it('fills unit size estimates from entity headcount', async () => {
+    const { deps } = makeDeps();
+    await indexCompany(deps, opts);
+    const dev = loadPeople(db, 'internal').find((p) => p.name === 'Dev Sharma')!;
+    const ourco = dev.affiliations.find((a) => a.entityNameRaw === 'Ourco')!;
+    expect(ourco.sizeEst).not.toBeNull();
+  });
+
+  it('reports the number indexed', async () => {
+    const { deps } = makeDeps();
+    const r = await indexCompany(deps, opts);
+    expect(r.indexed).toBe(loadPeople(db, 'internal').length);
+  });
+});
+
+describe('indexCompany — coverage measurement', () => {
+  it('counts people and usable urls per source', async () => {
+    const { deps } = makeDeps();
+    const { coverage } = await indexCompany(deps, opts);
+    expect(coverage.apolloPeople).toBe(3);
+    expect(coverage.apolloWithUrl).toBe(2);
+    expect(coverage.harvestPeople).toBe(2);
+    expect(coverage.harvestWithUrl).toBe(2);
+  });
+
+  it('counts the union of urls', async () => {
+    const { deps } = makeDeps();
+    const { coverage } = await indexCompany(deps, opts);
+    expect(coverage.unionUrls).toBe(3);
+  });
+
+  it('reports what apollo adds that harvest missed, as a share of the union', async () => {
+    const { deps } = makeDeps();
+    const { coverage } = await indexCompany(deps, opts);
+    // only-in-apollo-7 is the one url harvest did not have; union is 3.
+    expect(coverage.apolloOnlyUrls).toBe(1);
+    expect(coverage.apolloIncrementalPct).toBeCloseTo(33.3, 1);
+  });
+});
+
+describe('indexCompany — diagnostics', () => {
+  it('surfaces entity names that fell through to name hashing', async () => {
+    const { deps } = makeDeps();
+    const r = await indexCompany(deps, opts);
+    // "Ourco" is not in the alias map, so it should be reported for review.
+    expect(r.unresolvedEntities).toContain('ourco');
+  });
+});

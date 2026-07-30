@@ -1,0 +1,262 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { lookup, type LookupDeps } from '../../src/pipeline/lookup.js';
+import { openDb } from '../../src/store/db.js';
+import { savePeople } from '../../src/store/people.js';
+import { countPredictions } from '../../src/store/predictions.js';
+import { DiskCache } from '../../src/providers/cache.js';
+import { LlmClient } from '../../src/providers/llm.js';
+import { loadScoringConfig } from '../../src/score/config.js';
+import type { AppConfig } from '../../src/config.js';
+import type { Person } from '../../src/types.js';
+import { currentEnd, knownAt } from '../../src/types.js';
+
+let root: string;
+let db: ReturnType<typeof openDb>;
+
+const NOW = { year: 2026, month: 7 };
+const FETCHED = '2026-07-30T00:00:00.000Z';
+const cfg = loadScoringConfig();
+
+const app: AppConfig = {
+  azure: { endpoint: 'https://x/', deployment: 'd', apiVersion: 'v' },
+  ttlDays: 30,
+  displayFloor: 0.15,
+  pruning: { seniorityFloor: 'director', maxEnrich: 10 },
+  pacing: { minDelayMs: 0, jitterMs: 0 },
+};
+
+/** Our champion: overlapped with the target company's VP Marketing at Stripe. */
+const DEV: Person = {
+  id: 'li:DEV',
+  linkedinId: 'DEV',
+  linkedinSlug: 'dev-sharma-12',
+  linkedinUrlRaw: 'https://www.linkedin.com/in/dev-sharma-12/',
+  name: 'Dev Sharma',
+  side: 'internal',
+  sources: [],
+  fetchedAt: FETCHED,
+  possibleDuplicate: null,
+  affiliations: [
+    {
+      entityId: 'company:stripe',
+      entityKind: 'company',
+      entityNameRaw: 'Stripe',
+      roleRaw: 'Senior Engineer',
+      function: { value: 'engineering', confidence: 0.9 },
+      seniority: { value: 'senior_ic', confidence: 0.9 },
+      location: { city: 'San Francisco', region: null, country: 'US' },
+      sizeEst: 45,
+      sizeBasis: 'provider',
+      artifactKind: null,
+      interval: { start: knownAt(2018, 1), end: knownAt(2020, 3) },
+    },
+    {
+      entityId: 'company:domain:ourco.com',
+      entityKind: 'company',
+      entityNameRaw: 'Ourco',
+      roleRaw: 'Staff Engineer',
+      function: { value: 'engineering', confidence: 0.9 },
+      seniority: { value: 'senior_ic', confidence: 0.9 },
+      location: null,
+      sizeEst: 480,
+      sizeBasis: 'provider',
+      artifactKind: null,
+      interval: { start: knownAt(2021, 1), end: currentEnd },
+    },
+  ],
+  recommendations: [],
+};
+
+const ACME_ROSTER_RAW = {
+  people: [
+    {
+      id: 'x',
+      name: 'Sarah Chen',
+      title: 'VP Sales',
+      linkedin_url: 'https://www.linkedin.com/in/sarah-chen-3/',
+      organization_name: 'Acme Corp',
+      departments: ['sales'],
+      seniority: 'vp',
+      account: { name: 'Acme Corp', domain: 'acme.com', estimated_num_employees: 310 },
+    },
+    {
+      id: 'b',
+      name: 'Priya Nair',
+      title: 'VP Marketing',
+      linkedin_url: 'https://www.linkedin.com/in/priya-nair-8/',
+      organization_name: 'Acme Corp',
+      departments: ['marketing'],
+      seniority: 'vp',
+      account: { name: 'Acme Corp', domain: 'acme.com', estimated_num_employees: 310 },
+    },
+    {
+      id: 'j',
+      name: 'Junior Person',
+      title: 'Warehouse Supervisor',
+      linkedin_url: 'https://www.linkedin.com/in/junior-9/',
+      organization_name: 'Acme Corp',
+      departments: ['operations'],
+      seniority: 'entry',
+      account: { name: 'Acme Corp', domain: 'acme.com', estimated_num_employees: 310 },
+    },
+  ],
+};
+
+const ACME_PROFILES = [
+  {
+    id: 'ACoAX',
+    publicIdentifier: 'sarah-chen-3',
+    linkedinUrl: 'https://www.linkedin.com/in/sarah-chen-3/',
+    name: 'Sarah Chen',
+    location: { city: 'Austin', country: 'US' },
+    experience: [{ companyName: 'Acme Corp', position: 'VP Sales', startDate: 'Jan 2023', endDate: 'Present' }],
+    education: [],
+  },
+  {
+    id: 'ACoAB',
+    publicIdentifier: 'priya-nair-8',
+    linkedinUrl: 'https://www.linkedin.com/in/priya-nair-8/',
+    name: 'Priya Nair',
+    location: { city: 'San Francisco', country: 'US' },
+    experience: [
+      { companyName: 'Stripe', position: 'Engineering Manager, Payments', startDate: 'Jan 2018', endDate: 'Mar 2020' },
+      { companyName: 'Acme Corp', position: 'VP Marketing', startDate: 'Apr 2021', endDate: 'Present' },
+    ],
+    education: [],
+  },
+];
+
+function makeDeps(): { deps: LookupDeps; profileCalls: string[][] } {
+  const cache = new DiskCache(join(root, 'cache'));
+  const profileCalls: string[][] = [];
+
+  const apollo = {
+    async search() {
+      return ACME_ROSTER_RAW;
+    },
+  } as unknown as LookupDeps['apollo'];
+
+  const harvest = {
+    async companyEmployees() {
+      return [];
+    },
+    async profiles(urls: string[]) {
+      profileCalls.push(urls);
+      return ACME_PROFILES;
+    },
+  } as unknown as LookupDeps['harvest'];
+
+  const llm = new LlmClient({ deployment: 'd', cache, chat: async () => JSON.stringify({ results: [] }) });
+
+  return {
+    deps: {
+      apollo,
+      harvest,
+      llm,
+      db,
+      aliases: { stripe: 'company:stripe' },
+      now: NOW,
+      fetchedAt: '2026-07-30T00:00:00.000Z',
+      cfg,
+      app,
+    },
+    profileCalls,
+  };
+}
+
+const opts = {
+  targetUrl: 'https://www.linkedin.com/in/sarah-chen-3/',
+  targetDomain: 'acme.com',
+};
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'graphld-lookup-'));
+  db = openDb(':memory:');
+  savePeople(db, [DEV]);
+});
+afterEach(() => {
+  db.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe('lookup — the happy path', () => {
+  it('finds the two-hop path through the target company colleague', async () => {
+    const { deps } = makeDeps();
+    const r = await lookup(deps, opts);
+    expect(r.result.shown.length).toBeGreaterThan(0);
+    const top = r.result.shown[0]!;
+    expect(top.edges).toHaveLength(2);
+    expect(top.edges[0]!.fromPersonId).toBe('li:DEV');
+    expect(top.edges[1]!.toPersonId).toBe(r.target.id);
+  });
+
+  it('identifies the target', async () => {
+    const { deps } = makeDeps();
+    const r = await lookup(deps, opts);
+    expect(r.target.name).toBe('Sarah Chen');
+  });
+
+  it('reports the champion count', async () => {
+    const { deps } = makeDeps();
+    const r = await lookup(deps, opts);
+    expect(r.result.championCount).toBe(1);
+  });
+
+  it('renders evidence naming both companies and the bridging colleague', async () => {
+    const { deps } = makeDeps();
+    const r = await lookup(deps, opts);
+    expect(r.rendered).toContain('Stripe');
+    expect(r.rendered).toContain('Acme Corp');
+    expect(r.rendered).toContain('Priya Nair');
+  });
+});
+
+describe('lookup — cost control', () => {
+  it('enriches only the pruned shortlist, not the whole roster', async () => {
+    const { deps, profileCalls } = makeDeps();
+    await lookup(deps, opts);
+    expect(profileCalls).toHaveLength(1);
+    // The junior warehouse supervisor is pruned out.
+    expect(profileCalls[0]!.some((u) => u.includes('junior-9'))).toBe(false);
+    expect(profileCalls[0]!.some((u) => u.includes('sarah-chen-3'))).toBe(true);
+  });
+
+  it('reports how many eligible roster members the cap left unenriched', async () => {
+    const { deps } = makeDeps();
+    const tight = { ...deps, app: { ...app, pruning: { seniorityFloor: 'director' as const, maxEnrich: 1 } } };
+    const r = await lookup(tight, opts);
+    // 1 slot total is the target itself; Priya is eligible but not enriched.
+    expect(r.skipped).toBeGreaterThan(0);
+  });
+});
+
+describe('lookup — the prediction log', () => {
+  it('logs one row per shown path', async () => {
+    const { deps } = makeDeps();
+    const r = await lookup(deps, opts);
+    expect(countPredictions(db)).toBe(r.result.shown.length);
+    expect(r.result.shown.length).toBeGreaterThan(0);
+  });
+
+  it('logs nothing when nothing clears the floor', async () => {
+    const { deps } = makeDeps();
+    const strict = { ...deps, app: { ...app, displayFloor: 0.999 } };
+    const r = await lookup(strict, opts);
+    expect(r.result.shown).toHaveLength(0);
+    expect(countPredictions(db)).toBe(0);
+  });
+});
+
+describe('lookup — no path', () => {
+  it('reports honest emptiness rather than a weak guess', async () => {
+    const { deps } = makeDeps();
+    const noHistory: Person = { ...DEV, affiliations: [DEV.affiliations[1]!] };
+    savePeople(db, [noHistory]);
+    const r = await lookup(deps, opts);
+    expect(r.result.shown).toHaveLength(0);
+    expect(r.rendered).toMatch(/no strong path/i);
+  });
+});
