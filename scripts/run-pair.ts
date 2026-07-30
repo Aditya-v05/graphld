@@ -15,7 +15,7 @@
 import { existsSync } from 'node:fs';
 import { loadAppConfig, requireEnv } from '../src/config.js';
 import { loadScoringConfig } from '../src/score/config.js';
-import { loadAliases } from '../src/entities.js';
+import { loadAliases, normalizeEntityName } from '../src/entities.js';
 import { DiskCache } from '../src/providers/cache.js';
 import { HarvestClient } from '../src/providers/harvest.js';
 import { ApolloClient, peopleSearchBody } from '../src/providers/apollo.js';
@@ -170,6 +170,82 @@ async function headcountOf(name: string, companyUrl: string): Promise<number | n
   return null;
 }
 
+/**
+ * Headcounts for the companies a path might actually run through.
+ *
+ * Sizing only the target's current employer leaves every *past* shared employer
+ * at `size unknown`, which is the neutral 0.85 factor — and past employers are
+ * where most paths live. Measured: Mohan Sundar and the target overlapped at
+ * HackerRank for 5 months, scored with no size at all, while Apollo has
+ * HackerRank exactly (hackerrank.com). Size is the dominant term in the entity
+ * scorer, so leaving it unknown discards the main thing that separates "two of
+ * eight people" from "two of two thousand".
+ *
+ * Only the intersection is looked up: a company one side alone worked at can
+ * never carry a shared edge, so its size is never needed. That keeps this to a
+ * couple of requests.
+ *
+ * Matching is by exact normalized name, and declines otherwise. There is no
+ * company slug on a normalized affiliation to match on, and a loose match here
+ * is worse than no match: attaching the wrong company's headcount silently
+ * rescores the edge. Apollo's search for "ServiceNow" returns only "ServiceNow
+ * AI Research" and "ServiceNow Early Careers", and declining is the right
+ * answer there.
+ */
+async function resolveSharedHeadcounts(ours: Person[], theirs: Person[]): Promise<Entity[]> {
+  const companiesOf = (people: Person[]): Map<string, string> => {
+    const m = new Map<string, string>();
+    for (const p of people) {
+      for (const a of p.affiliations) {
+        if (a.entityKind === 'company' && a.entityNameRaw.trim() !== '') m.set(a.entityId, a.entityNameRaw);
+      }
+    }
+    return m;
+  };
+
+  const oursCos = companiesOf(ours);
+  const theirsCos = companiesOf(theirs);
+  const shared = [...theirsCos.entries()].filter(([id]) => oursCos.has(id));
+  if (shared.length === 0) return [];
+
+  lap(`resolving headcount for ${shared.length} shared compan${shared.length === 1 ? 'y' : 'ies'}`);
+
+  const resolved = await Promise.all(
+    shared.map(async ([id, name]): Promise<Entity | null> => {
+      try {
+        const searchRaw = (await apollo.searchCompanies(name)) as Record<string, unknown>;
+        const orgs = (searchRaw['organizations'] ?? []) as Array<Record<string, unknown>>;
+        const want = normalizeEntityName(name);
+        const hit = orgs.find(
+          (o) => typeof o['name'] === 'string' && normalizeEntityName(o['name']) === want,
+        );
+        const domain = typeof hit?.['primary_domain'] === 'string' ? hit['primary_domain'] : null;
+        if (!domain) return null;
+
+        const peopleRaw = (await apollo.search(
+          peopleSearchBody({ domain, page: 1 }),
+          `headcount ${domain}`,
+        )) as Record<string, unknown>;
+        const people = (peopleRaw['people'] ?? []) as Array<Record<string, unknown>>;
+        const org = (people[0]?.['organization'] ?? {}) as Record<string, unknown>;
+        const est = org['estimated_num_employees'];
+        if (typeof est !== 'number' || est <= 0) return null;
+
+        lap(`  ${name}: ${est} (${domain})`);
+        return {
+          id, kind: 'company', name, domain,
+          headcountCurrent: est, parentEntityId: null, aliases: [],
+        };
+      } catch {
+        // A miss on one shared company must not sink the lookup; that edge simply
+        // keeps its honest unknown size.
+        return null;
+      }
+    }),
+  );
+  return resolved.filter((e): e is Entity => e !== null);
+}
+
 // TIER 1 — the direct question, answerable from the target's own profile.
 //
 // A one-hop path is "someone on our side shares history with the target
@@ -207,7 +283,7 @@ if (!targetCompanyAff) {
 }
 
 /** Rank and render one tier's worth of people. */
-function solve(colleagues: Person[], headcount: number): {
+function solve(colleagues: Person[], headcount: number, extra: Entity[] = []): {
   result: ReturnType<typeof rankPaths>;
   names: NameLookup;
   paths: ReturnType<typeof buildPaths>;
@@ -222,6 +298,10 @@ function solve(colleagues: Person[], headcount: number): {
     aliases: [],
   };
   const entityMap = new Map<string, Entity>([[entity.id, entity]]);
+  // Shared past employers, so their edges are sized rather than left unknown.
+  // Registered after the target's own company so that entity always wins if a
+  // shared lookup happened to resolve the same id.
+  for (const e of extra) if (!entityMap.has(e.id)) entityMap.set(e.id, e);
   const internal = estimateSizes(ourNorm.people, entityMap, now, cfg.entity.functionShare);
   const externals = estimateSizes([target!, ...colleagues], entityMap, now, cfg.entity.functionShare);
   const targetSized = externals.find((p) => p.linkedinSlug === targetSlug)!;
@@ -245,7 +325,8 @@ function solve(colleagues: Person[], headcount: number): {
   return { result, names, paths };
 }
 
-let { result, names, paths } = solve([], targetHeadcount ?? 1);
+const sharedEntities = await resolveSharedHeadcounts(ourNorm.people, [target]);
+let { result, names, paths } = solve([], targetHeadcount ?? 1, sharedEntities);
 lap(`tier 1: ${paths.length} direct candidates, ${result.shown.length} above the floor`);
 
 // TIER 2 — only when no direct path exists. This is where the expensive roster
@@ -259,7 +340,8 @@ if (result.shown.length === 0) {
   });
   lap(`normalized ${targetNorm.people.length} colleagues (skipped ${targetNorm.skipped})`);
   const colleagues = targetNorm.people.filter((p) => p.linkedinSlug !== targetSlug);
-  ({ result, names, paths } = solve(colleagues, targetHeadcount ?? targetNorm.people.length));
+  const shared2 = await resolveSharedHeadcounts(ourNorm.people, targetNorm.people);
+  ({ result, names, paths } = solve(colleagues, targetHeadcount ?? targetNorm.people.length, shared2));
   lap(`tier 2: ${paths.length} candidates, ${result.shown.length} above the floor`);
 } else {
   lap('tier 1 answered — skipped the colleague roster entirely');

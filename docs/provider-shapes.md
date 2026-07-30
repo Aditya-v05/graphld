@@ -198,3 +198,15 @@ search nor the profile slug produced.
 Three independent confirmations that a company slug must be taken from a profile
 that actually links to it, never guessed from a name, and that a name-only Apollo
 match has to be surfaced as low confidence rather than trusted.
+
+**Apollo's company-name search can miss a major company entirely.** Searching
+`ServiceNow` returns exactly two candidates — *ServiceNow AI Research*
+(`servicenow-research`) and *ServiceNow Early Careers*
+(`servicenow-early-careers`) — and not ServiceNow itself. Neither has a
+`primary_domain`. So resolution has to be able to *decline*: taking the first
+candidate would have attached an AI research lab's identity, and whatever
+headcount came with it, to a 20,000-person enterprise.
+
+By contrast `HackerRank` resolves exactly (`hackerrank.com`, slug `hackerrank`,
+`estimated_num_employees: 360`), which is why the shared-employer headcount
+lookup is worth doing at all.

@@ -408,7 +408,11 @@ function buildAffiliations(
       affiliations.push({
         entityId: programId,
         entityKind: 'program',
-        entityNameRaw: label,
+        // Qualified with the school, for the same reason company children are
+        // qualified with the company: this string is the evidence line, and a
+        // bare label rendered as "Both at Bachelor of Engineering - BE Computer
+        // Science", which names no institution and so states no shared fact.
+        entityNameRaw: `${school} ${label}`,
         roleRaw,
         function: null,
         seniority: null,
