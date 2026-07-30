@@ -1,0 +1,105 @@
+import { describe, it, expect } from 'vitest';
+import { canonicalSlug, personId, matchTier, type IdentityKey } from '../src/identity.js';
+
+describe('canonicalSlug', () => {
+  it('extracts the slug from a bare url', () => {
+    expect(canonicalSlug('linkedin.com/in/jane-doe-8a1')).toBe('jane-doe-8a1');
+  });
+
+  it('handles scheme, www, and a trailing slash', () => {
+    expect(canonicalSlug('https://www.linkedin.com/in/jane-doe-8a1/')).toBe('jane-doe-8a1');
+  });
+
+  it('handles a locale subdomain', () => {
+    expect(canonicalSlug('https://in.linkedin.com/in/jane-doe-8a1')).toBe('jane-doe-8a1');
+    expect(canonicalSlug('https://uk.linkedin.com/in/jane-doe-8a1/')).toBe('jane-doe-8a1');
+  });
+
+  it('strips query params and fragments', () => {
+    expect(canonicalSlug('https://www.linkedin.com/in/jane-doe-8a1?originalSubdomain=in')).toBe('jane-doe-8a1');
+    expect(canonicalSlug('https://www.linkedin.com/in/jane-doe-8a1/#experience')).toBe('jane-doe-8a1');
+  });
+
+  it('lowercases', () => {
+    expect(canonicalSlug('https://www.linkedin.com/in/Jane-Doe-8A1')).toBe('jane-doe-8a1');
+  });
+
+  it('handles percent-encoded slugs', () => {
+    expect(canonicalSlug('https://www.linkedin.com/in/jos%C3%A9-garcia')).toBe('josé-garcia');
+  });
+
+  it('returns null for a company url', () => {
+    expect(canonicalSlug('https://www.linkedin.com/company/acme')).toBeNull();
+  });
+
+  it('returns null for null, empty, and non-linkedin input', () => {
+    expect(canonicalSlug(null)).toBeNull();
+    expect(canonicalSlug('')).toBeNull();
+    expect(canonicalSlug('https://example.com/in/jane')).toBeNull();
+  });
+});
+
+describe('personId', () => {
+  it('prefers the stable linkedin id', () => {
+    expect(personId({ linkedinId: 'ACoAAA123', linkedinSlug: 'jane-doe', name: 'Jane', primaryOrgId: 'company:x' }))
+      .toBe('li:ACoAAA123');
+  });
+
+  it('falls back to the slug', () => {
+    expect(personId({ linkedinId: null, linkedinSlug: 'jane-doe', name: 'Jane', primaryOrgId: 'company:x' }))
+      .toBe('slug:jane-doe');
+  });
+
+  it('falls back to name plus org', () => {
+    expect(personId({ linkedinId: null, linkedinSlug: null, name: 'Jane Doe', primaryOrgId: 'company:x' }))
+      .toBe('nameorg:jane doe|company:x');
+  });
+
+  it('is stable for the same slug regardless of name', () => {
+    const a = personId({ linkedinId: null, linkedinSlug: 'jane-doe', name: 'Jane Doe', primaryOrgId: 'company:x' });
+    const b = personId({ linkedinId: null, linkedinSlug: 'jane-doe', name: 'J. Doe', primaryOrgId: 'company:y' });
+    expect(a).toBe(b);
+  });
+
+  it('throws when there is nothing identifying at all', () => {
+    expect(() => personId({ linkedinId: null, linkedinSlug: null, name: '', primaryOrgId: null })).toThrow();
+  });
+});
+
+describe('matchTier', () => {
+  const base: IdentityKey = { linkedinId: null, linkedinSlug: null, name: 'Jane Doe', primaryOrgId: 'company:acme' };
+
+  it('matches on linkedin id even when slugs differ', () => {
+    const a = { ...base, linkedinId: 'ACoAAA1', linkedinSlug: 'jane-doe-8a1' };
+    const b = { ...base, linkedinId: 'ACoAAA1', linkedinSlug: 'janedoe' };
+    expect(matchTier(a, b)).toBe('linkedin_id');
+  });
+
+  it('does not match when linkedin ids differ, even if slugs agree', () => {
+    const a = { ...base, linkedinId: 'ACoAAA1', linkedinSlug: 'jane-doe' };
+    const b = { ...base, linkedinId: 'ACoAAA2', linkedinSlug: 'jane-doe' };
+    expect(matchTier(a, b)).toBe('none');
+  });
+
+  it('matches on slug when no ids are present', () => {
+    const a = { ...base, linkedinSlug: 'jane-doe' };
+    const b = { ...base, linkedinSlug: 'jane-doe' };
+    expect(matchTier(a, b)).toBe('slug');
+  });
+
+  it('matches on name plus org as the last resort', () => {
+    expect(matchTier(base, { ...base })).toBe('name_org');
+  });
+
+  it('does not match on name alone across different orgs', () => {
+    expect(matchTier(base, { ...base, primaryOrgId: 'company:other' })).toBe('none');
+  });
+
+  it('does not match different names at the same org', () => {
+    expect(matchTier(base, { ...base, name: 'John Smith' })).toBe('none');
+  });
+
+  it('normalises name whitespace and case before comparing', () => {
+    expect(matchTier(base, { ...base, name: '  jane   DOE ' })).toBe('name_org');
+  });
+});
