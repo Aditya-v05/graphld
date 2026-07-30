@@ -6450,30 +6450,39 @@ git commit -m "feat: intra-target-company matching with roster staleness flag"
 ```
 
 ---
+## Task 17: Scoring config and the entity scorer
 
-## Task 17: Scoring config and the coworker scorer
+One scorer for every entity kind. The only per-kind value is a base rate; everything that
+distinguishes a 40,000-person consultancy from a 12-person startup arrives as `sizeEst`.
+Adding an entity kind must mean adding a base rate and an extractor, never a new scorer —
+that constraint is what this task exists to establish.
 
-Every number here is a prior chosen to encode an ordering, not a calibrated value. They live in one file precisely so the eval loop in Task 25 can move them without touching code.
+Every number here is a hand-chosen prior encoding an ordering, not a calibrated weight.
+They live in one file so the eval loop can move them without touching code.
 
 **Files:**
-- Create: `config/scoring.toml`, `src/score/config.ts`, `src/score/coworker.ts`
-- Test: `tests/score/config.test.ts`, `tests/score/coworker.test.ts`
+- Create: `config/scoring.toml`, `src/score/config.ts`, `src/score/entity.ts`
+- Test: `tests/score/config.test.ts`, `tests/score/entity.test.ts`
 
 **Interfaces:**
-- Consumes: `Function_`, `Seniority`, `Edge`, `seniorityTier`; `CoworkerCandidate` from `src/match/coworker.ts`
+- Consumes: `EntityKind`, `Function_`, `Edge`, `seniorityTier` from `src/types.ts`;
+  `EntityCandidate` from `src/match/entity.ts`
 - Produces:
   - `interface Bucket { max: number; factor: number }`
-  - `bucketFactor(value: number, buckets: Bucket[], above: number): number`
+  - `interface GapRow { max: number; small: number; mid: number; large: number }`
+  - `interface ScoringConfig` — see the loader below
   - `loadScoringConfig(path?: string): ScoringConfig`
-  - `functionRelation(a: Function_ | null, b: Function_ | null, cfg: ScoringConfig): 'same' | 'adjacent' | 'distant' | 'unknown'`
-  - `scoreCoworker(c: CoworkerCandidate, cfg: ScoringConfig): Edge`
+  - `bucketFactor(value: number, buckets: Bucket[], above: number): number`
+  - `functionRelation(a, b, cfg): 'same' | 'adjacent' | 'distant' | 'unknown'`
+  - `gapFactor(gapMonths: number | null, sizeEst: number | null, cfg: ScoringConfig): number`
+  - `scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge`
 
 - [ ] **Step 1: Write `config/scoring.toml`**
 
 ```toml
-# Every value below is a hand-chosen prior, not a calibrated weight. Adjust
-# against the known-answer eval (eval/accounts.json), never in isolation.
-version = "2026-07-30.1"
+# Every value below is a hand-chosen prior, not a calibrated weight. Adjust against
+# the known-answer eval (eval/accounts.json), never in isolation.
+version = "2026-07-30.2"
 
 # No edge ever claims certainty.
 edge_clamp = 0.92
@@ -6508,28 +6517,43 @@ function_adjacent_pairs = [
 edge_weights = [1.0, 0.7, 0.5, 0.35]
 max_edges = 4
 
-[coworker]
-base = 0.35
+# The one per-kind value in the entire scorer. `program` sits well above `school`
+# because a dated degree cohort is a real group and a university is not; the size
+# factor then widens the gap further. An MBA cohort lands near a small-company
+# overlap without any MBA special case.
+[base]
+company_cohort = 0.42
+accelerator_batch = 0.40
+fellowship = 0.40
+military_unit = 0.45
+company_unit = 0.38
+company = 0.35
+organization = 0.30
+program = 0.22
+school = 0.12
+# `artifact` has no base rate — artifacts score by override (Task 18), because a
+# shared patent at a 40,000-person employer would otherwise be shredded by size.
 
-# Smallest resolvable unit: company -> division -> team -> location.
-# Unknown is 0.85, not 0.45: unresolvable is uncertainty, not hugeness.
-unit_size = [
+[entity]
+# The discriminating term. Unknown is 0.85, not 0.45: unresolvable size is
+# uncertainty, not hugeness, and conflating them throws away real paths.
+size = [
   { max = 10, factor = 2.4 },
   { max = 40, factor = 2.0 },
   { max = 150, factor = 1.5 },
   { max = 500, factor = 1.0 },
   { max = 2000, factor = 0.7 },
 ]
-unit_size_above = 0.45
-unit_size_unknown = 0.85
+size_above = 0.45
+size_unknown = 0.85
 
-overlap_months = [
+duration_months = [
   { max = 2, factor = 0.4 },
   { max = 8, factor = 0.75 },
   { max = 18, factor = 1.0 },
   { max = 36, factor = 1.25 },
 ]
-overlap_months_above = 1.4
+duration_months_above = 1.4
 
 function_same = 1.4
 function_adjacent = 1.1
@@ -6556,33 +6580,38 @@ recency_years = [
 recency_years_above = 0.6
 recency_unknown = 0.85
 
-[education]
-# Roughly a third of the coworker base: sharing a school is a weak prior.
-base = 0.12
+# Sequential affiliations: A left a 30-person startup in 2019, X joined in 2020.
+# They never met, but alumni of tiny entities know *of* each other and the
+# introduction still lands. Gated on size, because the same gap at a
+# 40,000-person consultancy is worthless.
+#
+# `untimed` is the row for an affiliation with neither a known start nor a known
+# end. Undated is a state, not a distance — and it is the correct home for "both
+# alumni of the same tiny company, any era".
+[gap]
+size_small_max = 40
+size_mid_max = 150
 
-cohort_size = [
-  { max = 50, factor = 2.5 },
-  { max = 200, factor = 1.6 },
-  { max = 1000, factor = 1.0 },
+rows = [
+  { max = 0, small = 1.00, mid = 1.00, large = 1.00 },
+  { max = 12, small = 0.55, mid = 0.35, large = 0.08 },
+  { max = 36, small = 0.40, mid = 0.22, large = 0.05 },
+  { max = 84, small = 0.25, mid = 0.12, large = 0.03 },
 ]
-cohort_size_above = 0.6
-cohort_size_unknown = 1.0
+above = { small = 0.15, mid = 0.06, large = 0.02 }
+untimed = { small = 0.20, mid = 0.08, large = 0.02 }
 
-program_same_same_year = 2.2
-program_same_near_year = 1.5
-program_different = 0.8
+# Artifacts and recommendations are proof, not inference. They bypass the
+# multiplier chain entirely — see Task 18.
+[artifact]
+patent = 0.88
+publication = 0.85
+project = 0.75
+recommendation = 0.80
 
-level_mba = 1.4
-level_masters = 1.4
-level_phd = 1.5
-level_undergrad = 1.0
-level_other = 1.0
-level_unknown = 1.0
-
-# Near-kill: alumni affinity is not a warm intro.
-no_year_overlap = 0.15
-
-[internal]
+# Present-day colleagues at the target company. Its own scorer, because it has no
+# shared history and no interval: strength comes from present org structure.
+[colleague]
 base = 0.30
 
 headcount = [
@@ -6616,7 +6645,8 @@ tenure_unknown = 1.0
 
 ```ts
 import { describe, it, expect } from 'vitest';
-import { loadScoringConfig, bucketFactor, functionRelation } from '../../src/score/config.js';
+import { loadScoringConfig, bucketFactor, functionRelation, gapFactor } from '../../src/score/config.js';
+import { ENTITY_KINDS } from '../../src/types.js';
 
 const cfg = loadScoringConfig();
 
@@ -6624,27 +6654,41 @@ describe('loadScoringConfig', () => {
   it('loads and validates the shipped config', () => {
     expect(cfg.version).toMatch(/\d{4}-\d{2}-\d{2}/);
     expect(cfg.edgeClamp).toBeCloseTo(0.92, 5);
-    expect(cfg.coworker.base).toBeCloseTo(0.35, 5);
-    expect(cfg.education.base).toBeCloseTo(0.12, 5);
-    expect(cfg.internal.base).toBeCloseTo(0.3, 5);
   });
 
-  it('keeps unit_size_unknown well above the largest-bucket factor', () => {
-    // Encodes the "unresolvable is not huge" rule as a test, not just a comment.
-    expect(cfg.coworker.unitSizeUnknown).toBeGreaterThan(cfg.coworker.unitSizeAbove);
+  it('has a base rate for every entity kind except artifact', () => {
+    for (const k of ENTITY_KINDS) {
+      if (k === 'artifact') {
+        expect(cfg.base[k]).toBeUndefined();
+      } else {
+        expect(cfg.base[k], `missing base rate for ${k}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('orders the base rates so a dated cohort beats a bare school', () => {
+    expect(cfg.base['program']!).toBeGreaterThan(cfg.base['school']!);
+    expect(cfg.base['company_cohort']!).toBeGreaterThan(cfg.base['company']!);
+    expect(cfg.base['company_unit']!).toBeGreaterThan(cfg.base['company']!);
+  });
+
+  it('keeps size_unknown above the largest-bucket factor', () => {
+    // Encodes "unresolvable is not huge" as a test, not just a comment.
+    expect(cfg.entity.sizeUnknown).toBeGreaterThan(cfg.entity.sizeAbove);
   });
 
   it('loads corroboration weights in descending order', () => {
     const w = cfg.corroboration.edgeWeights;
     expect(w[0]).toBeCloseTo(1, 5);
-    for (let i = 1; i < w.length; i += 1) {
-      expect(w[i]!).toBeLessThan(w[i - 1]!);
-    }
+    for (let i = 1; i < w.length; i += 1) expect(w[i]!).toBeLessThan(w[i - 1]!);
   });
 
-  it('caps paths per champion at more than one but not many', () => {
-    expect(cfg.maxPathsPerChampion).toBeGreaterThanOrEqual(1);
-    expect(cfg.maxPathsPerChampion).toBeLessThanOrEqual(3);
+  it('loads artifact floors above every entity base rate', () => {
+    // Proof must outrank inference.
+    const maxBase = Math.max(...Object.values(cfg.base).filter((v): v is number => v !== undefined));
+    expect(cfg.artifact.patent).toBeGreaterThan(maxBase);
+    expect(cfg.artifact.publication).toBeGreaterThan(maxBase);
+    expect(cfg.artifact.recommendation).toBeGreaterThan(maxBase);
   });
 
   it('throws a readable error for a missing file', () => {
@@ -6655,14 +6699,14 @@ describe('loadScoringConfig', () => {
 describe('bucketFactor', () => {
   const buckets = [{ max: 10, factor: 2.4 }, { max: 40, factor: 2.0 }, { max: 150, factor: 1.5 }];
 
-  it('selects the first bucket whose max the value does not exceed', () => {
+  it('selects the first bucket the value does not exceed', () => {
     expect(bucketFactor(5, buckets, 0.45)).toBeCloseTo(2.4, 5);
     expect(bucketFactor(10, buckets, 0.45)).toBeCloseTo(2.4, 5);
     expect(bucketFactor(11, buckets, 0.45)).toBeCloseTo(2.0, 5);
     expect(bucketFactor(150, buckets, 0.45)).toBeCloseTo(1.5, 5);
   });
 
-  it('falls through to the above value past the last bucket', () => {
+  it('falls through past the last bucket', () => {
     expect(bucketFactor(151, buckets, 0.45)).toBeCloseTo(0.45, 5);
   });
 
@@ -6690,6 +6734,52 @@ describe('functionRelation', () => {
     expect(functionRelation('sales', null, cfg)).toBe('unknown');
   });
 });
+
+describe('gapFactor', () => {
+  it('is neutral for a simultaneous pair at any size', () => {
+    expect(gapFactor(0, 20, cfg)).toBeCloseTo(1, 5);
+    expect(gapFactor(0, 50000, cfg)).toBeCloseTo(1, 5);
+  });
+
+  it('retains a real fraction of a small-entity sequential edge', () => {
+    // A left a 30-person startup in 2019, X joined in 2020.
+    expect(gapFactor(12, 30, cfg)).toBeCloseTo(0.55, 5);
+  });
+
+  it('nearly kills the same gap at a huge entity', () => {
+    expect(gapFactor(12, 40000, cfg)).toBeCloseTo(0.08, 5);
+  });
+
+  it('decays as the gap widens, at every size band', () => {
+    for (const size of [20, 100, 5000]) {
+      const near = gapFactor(6, size, cfg);
+      const mid = gapFactor(24, size, cfg);
+      const far = gapFactor(120, size, cfg);
+      expect(mid).toBeLessThan(near);
+      expect(far).toBeLessThan(mid);
+    }
+  });
+
+  it('is monotonic in size at a fixed gap', () => {
+    expect(gapFactor(24, 20, cfg)).toBeGreaterThan(gapFactor(24, 100, cfg));
+    expect(gapFactor(24, 100, cfg)).toBeGreaterThan(gapFactor(24, 5000, cfg));
+  });
+
+  it('uses the untimed row for a null gap, not the widest gap row', () => {
+    expect(gapFactor(null, 20, cfg)).toBeCloseTo(0.2, 5);
+    expect(gapFactor(null, 40000, cfg)).toBeCloseTo(0.02, 5);
+  });
+
+  it('keeps an untimed tiny-entity edge worth more than an untimed huge-entity one', () => {
+    // "Both alumni of the same tiny company, any era" is real signal;
+    // "both passed through Accenture at unknown times" is not.
+    expect(gapFactor(null, 12, cfg)).toBeGreaterThan(gapFactor(null, 40000, cfg) * 5);
+  });
+
+  it('treats unknown size as the large band, since an unbounded gap needs evidence', () => {
+    expect(gapFactor(24, null, cfg)).toBeCloseTo(gapFactor(24, 5000, cfg), 5);
+  });
+});
 ```
 
 - [ ] **Step 3: Run tests to verify they fail**
@@ -6703,9 +6793,15 @@ Expected: FAIL — cannot resolve `../../src/score/config.js`.
 import { readFileSync } from 'node:fs';
 import { parse } from 'smol-toml';
 import { z } from 'zod';
-import type { Function_ } from '../types.js';
+import type { EntityKind, Function_ } from '../types.js';
 
 const BucketSchema = z.object({ max: z.number(), factor: z.number().positive() });
+const GapBandSchema = z.object({
+  small: z.number().positive(),
+  mid: z.number().positive(),
+  large: z.number().positive(),
+});
+const GapRowSchema = GapBandSchema.extend({ max: z.number() });
 
 const Schema = z.object({
   version: z.string().min(1),
@@ -6716,13 +6812,13 @@ const Schema = z.object({
     edge_weights: z.array(z.number().positive()).min(1),
     max_edges: z.number().int().positive(),
   }),
-  coworker: z.object({
-    base: z.number().min(0).max(1),
-    unit_size: z.array(BucketSchema),
-    unit_size_above: z.number().positive(),
-    unit_size_unknown: z.number().positive(),
-    overlap_months: z.array(BucketSchema),
-    overlap_months_above: z.number().positive(),
+  base: z.record(z.string(), z.number().min(0).max(1)),
+  entity: z.object({
+    size: z.array(BucketSchema),
+    size_above: z.number().positive(),
+    size_unknown: z.number().positive(),
+    duration_months: z.array(BucketSchema),
+    duration_months_above: z.number().positive(),
     function_same: z.number().positive(),
     function_adjacent: z.number().positive(),
     function_distant: z.number().positive(),
@@ -6740,23 +6836,20 @@ const Schema = z.object({
     recency_years_above: z.number().positive(),
     recency_unknown: z.number().positive(),
   }),
-  education: z.object({
-    base: z.number().min(0).max(1),
-    cohort_size: z.array(BucketSchema),
-    cohort_size_above: z.number().positive(),
-    cohort_size_unknown: z.number().positive(),
-    program_same_same_year: z.number().positive(),
-    program_same_near_year: z.number().positive(),
-    program_different: z.number().positive(),
-    level_mba: z.number().positive(),
-    level_masters: z.number().positive(),
-    level_phd: z.number().positive(),
-    level_undergrad: z.number().positive(),
-    level_other: z.number().positive(),
-    level_unknown: z.number().positive(),
-    no_year_overlap: z.number().positive(),
+  gap: z.object({
+    size_small_max: z.number().positive(),
+    size_mid_max: z.number().positive(),
+    rows: z.array(GapRowSchema).min(1),
+    above: GapBandSchema,
+    untimed: GapBandSchema,
   }),
-  internal: z.object({
+  artifact: z.object({
+    patent: z.number().min(0).max(1),
+    publication: z.number().min(0).max(1),
+    project: z.number().min(0).max(1),
+    recommendation: z.number().min(0).max(1),
+  }),
+  colleague: z.object({
     base: z.number().min(0).max(1),
     headcount: z.array(BucketSchema),
     headcount_above: z.number().positive(),
@@ -6776,6 +6869,8 @@ const Schema = z.object({
 });
 
 export interface Bucket { max: number; factor: number }
+export interface GapBand { small: number; mid: number; large: number }
+export interface GapRow extends GapBand { max: number }
 
 export interface ScoringConfig {
   version: string;
@@ -6783,25 +6878,23 @@ export interface ScoringConfig {
   maxPathsPerChampion: number;
   adjacentPairs: Set<string>;
   corroboration: { edgeWeights: number[]; maxEdges: number };
-  coworker: {
-    base: number;
-    unitSize: Bucket[]; unitSizeAbove: number; unitSizeUnknown: number;
-    overlapMonths: Bucket[]; overlapMonthsAbove: number;
+  /** Per-kind base rate. `artifact` is absent by design — it scores by override. */
+  base: Partial<Record<EntityKind, number>>;
+  entity: {
+    size: Bucket[]; sizeAbove: number; sizeUnknown: number;
+    durationMonths: Bucket[]; durationMonthsAbove: number;
     functionSame: number; functionAdjacent: number; functionDistant: number; functionUnknown: number;
     locationSameCity: number; locationSameCountry: number; locationDifferent: number; locationUnknown: number;
     seniorityManagerReport: number; senioritySameTier: number; seniorityOneApart: number;
     seniorityFarNoUnit: number; seniorityUnknown: number;
     recencyYears: Bucket[]; recencyYearsAbove: number; recencyUnknown: number;
   };
-  education: {
-    base: number;
-    cohortSize: Bucket[]; cohortSizeAbove: number; cohortSizeUnknown: number;
-    programSameSameYear: number; programSameNearYear: number; programDifferent: number;
-    levelMba: number; levelMasters: number; levelPhd: number; levelUndergrad: number;
-    levelOther: number; levelUnknown: number;
-    noYearOverlap: number;
+  gap: {
+    sizeSmallMax: number; sizeMidMax: number;
+    rows: GapRow[]; above: GapBand; untimed: GapBand;
   };
-  internal: {
+  artifact: { patent: number; publication: number; project: number; recommendation: number };
+  colleague: {
     base: number;
     headcount: Bucket[]; headcountAbove: number; headcountUnknown: number;
     functionSame: number; functionAdjacent: number; functionDistant: number; functionUnknown: number;
@@ -6816,6 +6909,8 @@ function pairKey(a: string, b: string): string {
 
 export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
   const r = Schema.parse(parse(readFileSync(path, 'utf8')));
+  const e = r.entity;
+  const c = r.colleague;
   return {
     version: r.version,
     edgeClamp: r.edge_clamp,
@@ -6825,62 +6920,41 @@ export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
       edgeWeights: r.corroboration.edge_weights,
       maxEdges: r.corroboration.max_edges,
     },
-    coworker: {
-      base: r.coworker.base,
-      unitSize: r.coworker.unit_size,
-      unitSizeAbove: r.coworker.unit_size_above,
-      unitSizeUnknown: r.coworker.unit_size_unknown,
-      overlapMonths: r.coworker.overlap_months,
-      overlapMonthsAbove: r.coworker.overlap_months_above,
-      functionSame: r.coworker.function_same,
-      functionAdjacent: r.coworker.function_adjacent,
-      functionDistant: r.coworker.function_distant,
-      functionUnknown: r.coworker.function_unknown,
-      locationSameCity: r.coworker.location_same_city,
-      locationSameCountry: r.coworker.location_same_country,
-      locationDifferent: r.coworker.location_different,
-      locationUnknown: r.coworker.location_unknown,
-      seniorityManagerReport: r.coworker.seniority_manager_report,
-      senioritySameTier: r.coworker.seniority_same_tier,
-      seniorityOneApart: r.coworker.seniority_one_apart,
-      seniorityFarNoUnit: r.coworker.seniority_far_no_unit,
-      seniorityUnknown: r.coworker.seniority_unknown,
-      recencyYears: r.coworker.recency_years,
-      recencyYearsAbove: r.coworker.recency_years_above,
-      recencyUnknown: r.coworker.recency_unknown,
+    base: r.base as Partial<Record<EntityKind, number>>,
+    entity: {
+      size: e.size, sizeAbove: e.size_above, sizeUnknown: e.size_unknown,
+      durationMonths: e.duration_months, durationMonthsAbove: e.duration_months_above,
+      functionSame: e.function_same, functionAdjacent: e.function_adjacent,
+      functionDistant: e.function_distant, functionUnknown: e.function_unknown,
+      locationSameCity: e.location_same_city, locationSameCountry: e.location_same_country,
+      locationDifferent: e.location_different, locationUnknown: e.location_unknown,
+      seniorityManagerReport: e.seniority_manager_report,
+      senioritySameTier: e.seniority_same_tier,
+      seniorityOneApart: e.seniority_one_apart,
+      seniorityFarNoUnit: e.seniority_far_no_unit,
+      seniorityUnknown: e.seniority_unknown,
+      recencyYears: e.recency_years, recencyYearsAbove: e.recency_years_above,
+      recencyUnknown: e.recency_unknown,
     },
-    education: {
-      base: r.education.base,
-      cohortSize: r.education.cohort_size,
-      cohortSizeAbove: r.education.cohort_size_above,
-      cohortSizeUnknown: r.education.cohort_size_unknown,
-      programSameSameYear: r.education.program_same_same_year,
-      programSameNearYear: r.education.program_same_near_year,
-      programDifferent: r.education.program_different,
-      levelMba: r.education.level_mba,
-      levelMasters: r.education.level_masters,
-      levelPhd: r.education.level_phd,
-      levelUndergrad: r.education.level_undergrad,
-      levelOther: r.education.level_other,
-      levelUnknown: r.education.level_unknown,
-      noYearOverlap: r.education.no_year_overlap,
+    gap: {
+      sizeSmallMax: r.gap.size_small_max,
+      sizeMidMax: r.gap.size_mid_max,
+      rows: r.gap.rows,
+      above: r.gap.above,
+      untimed: r.gap.untimed,
     },
-    internal: {
-      base: r.internal.base,
-      headcount: r.internal.headcount,
-      headcountAbove: r.internal.headcount_above,
-      headcountUnknown: r.internal.headcount_unknown,
-      functionSame: r.internal.function_same,
-      functionAdjacent: r.internal.function_adjacent,
-      functionDistant: r.internal.function_distant,
-      functionUnknown: r.internal.function_unknown,
-      seniorityBothExec: r.internal.seniority_both_exec,
-      senioritySameTier: r.internal.seniority_same_tier,
-      seniorityFar: r.internal.seniority_far,
-      seniorityUnknown: r.internal.seniority_unknown,
-      tenureBothEstablished: r.internal.tenure_both_established,
-      tenureEitherNew: r.internal.tenure_either_new,
-      tenureUnknown: r.internal.tenure_unknown,
+    artifact: r.artifact,
+    colleague: {
+      base: c.base,
+      headcount: c.headcount, headcountAbove: c.headcount_above,
+      headcountUnknown: c.headcount_unknown,
+      functionSame: c.function_same, functionAdjacent: c.function_adjacent,
+      functionDistant: c.function_distant, functionUnknown: c.function_unknown,
+      seniorityBothExec: c.seniority_both_exec, senioritySameTier: c.seniority_same_tier,
+      seniorityFar: c.seniority_far, seniorityUnknown: c.seniority_unknown,
+      tenureBothEstablished: c.tenure_both_established,
+      tenureEitherNew: c.tenure_either_new,
+      tenureUnknown: c.tenure_unknown,
     },
   };
 }
@@ -6902,6 +6976,40 @@ export function functionRelation(
   if (a === b) return 'same';
   return cfg.adjacentPairs.has(pairKey(a, b)) ? 'adjacent' : 'distant';
 }
+
+function sizeBand(sizeEst: number | null, cfg: ScoringConfig): keyof GapBand {
+  // Unknown size falls in the large band: a gap needs positive evidence that the
+  // entity was small before it is worth anything.
+  if (sizeEst === null) return 'large';
+  if (sizeEst <= cfg.gap.sizeSmallMax) return 'small';
+  if (sizeEst <= cfg.gap.sizeMidMax) return 'mid';
+  return 'large';
+}
+
+/**
+ * The penalty for two affiliations that did not coincide.
+ *
+ * Gated on size, because a sequential overlap only means anything at a small
+ * entity: at a 30-person startup a one-year gap keeps most of the edge, while at a
+ * 40,000-person consultancy it keeps almost none and the display floor removes it.
+ *
+ * A `null` gap means untimed — neither a known start nor a known end — and gets its
+ * own row rather than being treated as the widest gap. Undated is a state, not a
+ * distance, and it is the right home for "both alumni of the same tiny company,
+ * any era".
+ */
+export function gapFactor(
+  gapMonths: number | null,
+  sizeEst: number | null,
+  cfg: ScoringConfig,
+): number {
+  const band = sizeBand(sizeEst, cfg);
+  if (gapMonths === null) return cfg.gap.untimed[band];
+  for (const row of cfg.gap.rows) {
+    if (gapMonths <= row.max) return row[band];
+  }
+  return cfg.gap.above[band];
+}
 ```
 
 - [ ] **Step 5: Run tests to verify they pass**
@@ -6909,243 +7017,327 @@ export function functionRelation(
 Run: `npx vitest run tests/score/config.test.ts`
 Expected: PASS, all cases.
 
-- [ ] **Step 6: Write the failing tests for the coworker scorer**
+- [ ] **Step 6: Write the failing tests for the entity scorer**
 
-`tests/score/coworker.test.ts`:
+`tests/score/entity.test.ts`:
 
 ```ts
 import { describe, it, expect } from 'vitest';
-import { scoreCoworker } from '../../src/score/coworker.js';
+import { scoreEntity } from '../../src/score/entity.js';
 import { loadScoringConfig } from '../../src/score/config.js';
-import type { CoworkerCandidate } from '../../src/match/coworker.js';
-import type { Stint } from '../../src/types.js';
+import type { EntityCandidate } from '../../src/match/entity.js';
+import type { Affiliation, EntityKind } from '../../src/types.js';
 import { knownAt } from '../../src/types.js';
 
 const cfg = loadScoringConfig();
 
-function stint(over: Partial<Stint> = {}): Stint {
+function aff(over: Partial<Affiliation> = {}): Affiliation {
   return {
-    orgNameRaw: 'Stripe', orgId: 'company:stripe', titleRaw: 'Engineer',
-    function: null, seniority: null, unit: null, unitSizeEst: null, location: null,
+    entityId: 'company:stripe',
+    entityKind: 'company',
+    entityNameRaw: 'Stripe',
+    roleRaw: 'Engineer',
+    function: null,
+    seniority: null,
+    location: null,
+    sizeEst: 40,
+    sizeBasis: 'headcount_aged',
+    artifactKind: null,
     interval: { start: knownAt(2018, 1), end: knownAt(2020, 3) },
     ...over,
   };
 }
 
-function candidate(over: Partial<CoworkerCandidate> = {}): CoworkerCandidate {
+function cand(over: Partial<EntityCandidate> = {}): EntityCandidate {
   return {
-    fromPersonId: 'a', toPersonId: 'b',
-    orgId: 'company:stripe', orgName: 'Stripe',
-    fromStint: stint(), toStint: stint(),
+    fromPersonId: 'a',
+    toPersonId: 'b',
+    entityId: 'company:stripe',
+    entityKind: 'company',
+    entityName: 'Stripe',
+    from: aff(),
+    to: aff(),
     overlap: { months: 26, confidence: 1 },
+    gapMonths: 0,
     endedYearsAgo: 6,
+    sizeEst: 40,
     ...over,
   };
 }
 
-describe('scoreCoworker — shape', () => {
-  it('produces a coworker edge with the candidate endpoints', () => {
-    const e = scoreCoworker(candidate(), cfg);
-    expect(e.kind).toBe('coworker');
+/** Build a candidate for a given kind with everything else held constant. */
+function ofKind(kind: EntityKind, sizeEst: number | null = 40): EntityCandidate {
+  return cand({
+    entityKind: kind,
+    sizeEst,
+    from: aff({ entityKind: kind, sizeEst }),
+    to: aff({ entityKind: kind, sizeEst }),
+  });
+}
+
+describe('scoreEntity — shape', () => {
+  it('produces an entity edge with the candidate endpoints', () => {
+    const e = scoreEntity(cand(), cfg);
+    expect(e.kind).toBe('entity');
     expect(e.fromPersonId).toBe('a');
     expect(e.toPersonId).toBe('b');
   });
 
   it('records every applied factor by name', () => {
-    const f = scoreCoworker(candidate(), cfg).factors;
-    for (const k of ['base', 'unitSize', 'overlapMonths', 'function', 'location', 'seniority', 'recency', 'intervalConfidence']) {
-      expect(f[k]).toBeDefined();
+    const f = scoreEntity(cand(), cfg).factors;
+    for (const k of ['base', 'size', 'duration', 'gap', 'function', 'location', 'seniority', 'recency', 'intervalConfidence']) {
+      expect(f[k], `missing factor ${k}`).toBeDefined();
     }
   });
 
-  it('carries evidence for rendering', () => {
-    const ev = scoreCoworker(candidate(), cfg).evidence;
-    expect(ev.kind).toBe('coworker');
-    if (ev.kind === 'coworker') {
-      expect(ev.orgName).toBe('Stripe');
-      expect(ev.months).toBe(26);
-      expect(ev.fromTitle).toBe('Engineer');
+  it('carries evidence including both months and gapMonths', () => {
+    const ev = scoreEntity(cand({ gapMonths: 12, overlap: { months: 0, confidence: 1 } }), cfg).evidence;
+    expect(ev.kind).toBe('entity');
+    if (ev.kind === 'entity') {
+      expect(ev.entityName).toBe('Stripe');
+      expect(ev.months).toBe(0);
+      expect(ev.gapMonths).toBe(12);
+      expect(ev.sizeBasis).toBe('headcount_aged');
     }
+  });
+
+  it('refuses an artifact candidate, which scores by override instead', () => {
+    expect(() => scoreEntity(ofKind('artifact', 3), cfg)).toThrow(/artifact/i);
+  });
+
+  it('throws for a kind with no configured base rate rather than scoring it silently', () => {
+    const bogus = cand({ entityKind: 'not_a_kind' as EntityKind });
+    expect(() => scoreEntity(bogus, cfg)).toThrow(/base rate/i);
   });
 });
 
-describe('scoreCoworker — bounds', () => {
-  it('never exceeds the clamp even with every factor maximal', () => {
-    const e = scoreCoworker(candidate({
-      fromStint: stint({
-        unitSizeEst: 6, function: { value: 'engineering', confidence: 1 },
-        seniority: { value: 'ic', confidence: 1 },
-        location: { city: 'SF', region: null, country: 'US' },
-      }),
-      toStint: stint({
-        unitSizeEst: 6, function: { value: 'engineering', confidence: 1 },
-        seniority: { value: 'director', confidence: 1 },
-        location: { city: 'SF', region: null, country: 'US' },
-      }),
+describe('scoreEntity — bounds', () => {
+  it('never exceeds the clamp with every factor maximal', () => {
+    const e = scoreEntity(cand({
+      sizeEst: 6,
       overlap: { months: 60, confidence: 1 },
       endedYearsAgo: 0,
+      from: aff({ sizeEst: 6, function: { value: 'engineering', confidence: 1 }, seniority: { value: 'ic', confidence: 1 }, location: { city: 'SF', region: null, country: 'US' } }),
+      to: aff({ sizeEst: 6, function: { value: 'engineering', confidence: 1 }, seniority: { value: 'director', confidence: 1 }, location: { city: 'SF', region: null, country: 'US' } }),
     }), cfg);
     expect(e.probability).toBeLessThanOrEqual(cfg.edgeClamp);
   });
 
-  it('stays above zero even with every factor minimal', () => {
-    const e = scoreCoworker(candidate({
-      fromStint: stint({ unitSizeEst: 50000, function: { value: 'sales', confidence: 1 }, seniority: { value: 'ic', confidence: 1 }, location: { city: 'A', region: null, country: 'IN' } }),
-      toStint: stint({ unitSizeEst: 50000, function: { value: 'engineering', confidence: 1 }, seniority: { value: 'cxo', confidence: 1 }, location: { city: 'B', region: null, country: 'US' } }),
+  it('stays above zero with every factor minimal', () => {
+    const e = scoreEntity(cand({
+      sizeEst: 50000,
       overlap: { months: 1, confidence: 0.33 },
+      gapMonths: 200,
       endedYearsAgo: 20,
     }), cfg);
     expect(e.probability).toBeGreaterThan(0);
   });
 });
 
-describe('scoreCoworker — monotonicity', () => {
-  it('scores a small unit above a large one, all else equal', () => {
-    const small = scoreCoworker(candidate({ fromStint: stint({ unitSizeEst: 20 }), toStint: stint({ unitSizeEst: 20 }) }), cfg);
-    const large = scoreCoworker(candidate({ fromStint: stint({ unitSizeEst: 9000 }), toStint: stint({ unitSizeEst: 9000 }) }), cfg);
-    expect(small.probability).toBeGreaterThan(large.probability);
+describe('scoreEntity — per-kind base rates', () => {
+  it('scores a dated degree programme above a bare school, size held equal', () => {
+    expect(scoreEntity(ofKind('program', 200), cfg).probability)
+      .toBeGreaterThan(scoreEntity(ofKind('school', 200), cfg).probability);
+  });
+
+  it('scores a company cohort above the whole company, size held equal', () => {
+    expect(scoreEntity(ofKind('company_cohort'), cfg).probability)
+      .toBeGreaterThan(scoreEntity(ofKind('company'), cfg).probability);
+  });
+
+  it('lands an MBA cohort near a small-company overlap without a special case', () => {
+    // program base 0.22 at cohort size ~90 vs company base 0.35 at size ~40.
+    const mba = scoreEntity(ofKind('program', 90), cfg).probability;
+    const smallCo = scoreEntity(ofKind('company', 40), cfg).probability;
+    expect(mba).toBeGreaterThan(smallCo * 0.4);
+    expect(mba).toBeLessThan(smallCo * 1.6);
+  });
+});
+
+describe('scoreEntity — monotonicity', () => {
+  it('scores a small entity above a large one', () => {
+    expect(scoreEntity(cand({ sizeEst: 20 }), cfg).probability)
+      .toBeGreaterThan(scoreEntity(cand({ sizeEst: 9000 }), cfg).probability);
   });
 
   it('scores a longer overlap above a shorter one', () => {
-    const long = scoreCoworker(candidate({ overlap: { months: 40, confidence: 1 } }), cfg);
-    const short = scoreCoworker(candidate({ overlap: { months: 2, confidence: 1 } }), cfg);
-    expect(long.probability).toBeGreaterThan(short.probability);
+    expect(scoreEntity(cand({ overlap: { months: 40, confidence: 1 } }), cfg).probability)
+      .toBeGreaterThan(scoreEntity(cand({ overlap: { months: 2, confidence: 1 } }), cfg).probability);
   });
 
   it('scores a recent overlap above an ancient one', () => {
-    const recent = scoreCoworker(candidate({ endedYearsAgo: 1 }), cfg);
-    const old = scoreCoworker(candidate({ endedYearsAgo: 20 }), cfg);
-    expect(recent.probability).toBeGreaterThan(old.probability);
+    expect(scoreEntity(cand({ endedYearsAgo: 1 }), cfg).probability)
+      .toBeGreaterThan(scoreEntity(cand({ endedYearsAgo: 20 }), cfg).probability);
   });
 
   it('penalises low interval confidence', () => {
-    const certain = scoreCoworker(candidate({ overlap: { months: 26, confidence: 1 } }), cfg);
-    const shaky = scoreCoworker(candidate({ overlap: { months: 26, confidence: 0.55 } }), cfg);
-    expect(shaky.probability).toBeLessThan(certain.probability);
+    expect(scoreEntity(cand({ overlap: { months: 26, confidence: 0.55 } }), cfg).probability)
+      .toBeLessThan(scoreEntity(cand({ overlap: { months: 26, confidence: 1 } }), cfg).probability);
+  });
+
+  it('treats unknown size as uncertainty, above a confirmed huge entity', () => {
+    expect(scoreEntity(cand({ sizeEst: null, from: aff({ sizeEst: null }), to: aff({ sizeEst: null }) }), cfg).probability)
+      .toBeGreaterThan(scoreEntity(cand({ sizeEst: 50000 }), cfg).probability);
+  });
+});
+
+describe('scoreEntity — sequential and untimed', () => {
+  const seq = (gap: number | null, size: number) =>
+    scoreEntity(cand({
+      gapMonths: gap,
+      sizeEst: size,
+      overlap: { months: 0, confidence: gap === null ? 0.33 : 1 },
+      from: aff({ sizeEst: size }),
+      to: aff({ sizeEst: size }),
+    }), cfg);
+
+  it('keeps a small-entity sequential edge meaningfully alive', () => {
+    expect(seq(12, 30).probability).toBeGreaterThan(0.03);
+  });
+
+  it('drives a huge-entity sequential edge below the display floor', () => {
+    expect(seq(12, 40000).probability).toBeLessThan(0.15);
+  });
+
+  it('scores a simultaneous overlap above the same pair made sequential', () => {
+    const simultaneous = scoreEntity(cand({ gapMonths: 0, sizeEst: 30, overlap: { months: 24, confidence: 1 } }), cfg);
+    expect(simultaneous.probability).toBeGreaterThan(seq(12, 30).probability);
+  });
+
+  it('scores an untimed tiny-entity edge above an untimed huge-entity one', () => {
+    expect(seq(null, 12).probability).toBeGreaterThan(seq(null, 40000).probability);
+  });
+});
+
+describe('scoreEntity — seniority and location', () => {
+  it('rewards a likely manager-report pair sharing a unit', () => {
+    const shared = { value: 'Payments', confidence: 1 };
+    const mgr = scoreEntity(cand({
+      entityKind: 'company_unit', sizeEst: 30,
+      from: aff({ entityKind: 'company_unit', sizeEst: 30, seniority: { value: 'ic', confidence: 1 }, function: { value: 'engineering', confidence: 1 } }),
+      to: aff({ entityKind: 'company_unit', sizeEst: 30, seniority: { value: 'director', confidence: 1 }, function: { value: 'engineering', confidence: 1 } }),
+    }), cfg);
+    const far = scoreEntity(cand({
+      entityKind: 'company', sizeEst: 30,
+      from: aff({ sizeEst: 30, seniority: { value: 'ic', confidence: 1 }, function: { value: 'engineering', confidence: 1 } }),
+      to: aff({ sizeEst: 30, seniority: { value: 'cxo', confidence: 1 }, function: { value: 'sales', confidence: 1 } }),
+    }), cfg);
+    expect(mgr.probability).toBeGreaterThan(far.probability);
+    void shared;
   });
 
   it('rewards a same-city pair over a cross-country pair', () => {
-    const same = scoreCoworker(candidate({
-      fromStint: stint({ location: { city: 'Mumbai', region: null, country: 'India' } }),
-      toStint: stint({ location: { city: 'Mumbai', region: null, country: 'India' } }),
+    const same = scoreEntity(cand({
+      from: aff({ location: { city: 'Mumbai', region: null, country: 'India' } }),
+      to: aff({ location: { city: 'Mumbai', region: null, country: 'India' } }),
     }), cfg);
-    const far = scoreCoworker(candidate({
-      fromStint: stint({ location: { city: 'Mumbai', region: null, country: 'India' } }),
-      toStint: stint({ location: { city: 'Austin', region: null, country: 'US' } }),
+    const far = scoreEntity(cand({
+      from: aff({ location: { city: 'Mumbai', region: null, country: 'India' } }),
+      to: aff({ location: { city: 'Austin', region: null, country: 'US' } }),
     }), cfg);
     expect(same.probability).toBeGreaterThan(far.probability);
   });
 });
 
-describe('scoreCoworker — the megacorp unit rule', () => {
-  it('scores a resolved small unit at a huge company above an unresolved one', () => {
+describe('scoreEntity — the megacorp unit rule', () => {
+  it('scores a resolved small unit at a huge company above an unresolved megacorp stint', () => {
     // "Global Markets Technology, Mumbai" at a 50k bank beats an unlabelled 50k stint.
-    const resolved = scoreCoworker(candidate({
-      fromStint: stint({ unitSizeEst: 40, unit: { value: 'Global Markets Technology', confidence: 0.8 }, location: { city: 'Mumbai', region: null, country: 'India' } }),
-      toStint: stint({ unitSizeEst: 40, unit: { value: 'Global Markets Technology', confidence: 0.8 }, location: { city: 'Mumbai', region: null, country: 'India' } }),
+    const resolved = scoreEntity(cand({
+      entityKind: 'company_unit', sizeEst: 40,
+      from: aff({ entityKind: 'company_unit', sizeEst: 40, location: { city: 'Mumbai', region: null, country: 'India' } }),
+      to: aff({ entityKind: 'company_unit', sizeEst: 40, location: { city: 'Mumbai', region: null, country: 'India' } }),
     }), cfg);
-    const unresolved = scoreCoworker(candidate({
-      fromStint: stint({ unitSizeEst: 50000 }),
-      toStint: stint({ unitSizeEst: 50000 }),
-    }), cfg);
+    const unresolved = scoreEntity(cand({ sizeEst: 50000 }), cfg);
     expect(resolved.probability).toBeGreaterThan(unresolved.probability);
-  });
-
-  it('treats an unknown unit size as uncertainty, above the largest-bucket factor', () => {
-    const unknown = scoreCoworker(candidate({ fromStint: stint({ unitSizeEst: null }), toStint: stint({ unitSizeEst: null }) }), cfg);
-    const huge = scoreCoworker(candidate({ fromStint: stint({ unitSizeEst: 50000 }), toStint: stint({ unitSizeEst: 50000 }) }), cfg);
-    expect(unknown.probability).toBeGreaterThan(huge.probability);
-  });
-});
-
-describe('scoreCoworker — seniority', () => {
-  it('rewards a likely manager-report pair sharing a unit', () => {
-    const mgr = scoreCoworker(candidate({
-      fromStint: stint({ seniority: { value: 'ic', confidence: 1 }, function: { value: 'engineering', confidence: 1 }, unit: { value: 'Payments', confidence: 1 }, unitSizeEst: 30 }),
-      toStint: stint({ seniority: { value: 'director', confidence: 1 }, function: { value: 'engineering', confidence: 1 }, unit: { value: 'Payments', confidence: 1 }, unitSizeEst: 30 }),
-    }), cfg);
-    const far = scoreCoworker(candidate({
-      fromStint: stint({ seniority: { value: 'ic', confidence: 1 }, function: { value: 'engineering', confidence: 1 }, unitSizeEst: 30 }),
-      toStint: stint({ seniority: { value: 'cxo', confidence: 1 }, function: { value: 'engineering', confidence: 1 }, unitSizeEst: 30 }),
-    }), cfg);
-    expect(mgr.probability).toBeGreaterThan(far.probability);
   });
 });
 ```
 
 - [ ] **Step 7: Run tests to verify they fail**
 
-Run: `npx vitest run tests/score/coworker.test.ts`
-Expected: FAIL — cannot resolve `../../src/score/coworker.js`.
+Run: `npx vitest run tests/score/entity.test.ts`
+Expected: FAIL — cannot resolve `../../src/score/entity.js`.
 
-- [ ] **Step 8: Write `src/score/coworker.ts`**
+- [ ] **Step 8: Write `src/score/entity.ts`**
 
 ```ts
-import type { Edge, Stint } from '../types.js';
+import type { Affiliation, Edge } from '../types.js';
 import { seniorityTier } from '../types.js';
-import type { CoworkerCandidate } from '../match/coworker.js';
-import { bucketFactor, functionRelation, type ScoringConfig } from './config.js';
+import type { EntityCandidate } from '../match/entity.js';
+import { bucketFactor, functionRelation, gapFactor, type ScoringConfig } from './config.js';
 
-/**
- * Size of the smallest identifiable shared unit. The scorer prefers a resolved
- * team or division over the whole company: two people in a 40-person division
- * of a 50,000-person bank are closer colleagues than two people in different
- * functions at a 300-person startup.
- */
-function sharedUnitSize(a: Stint, b: Stint): number | null {
-  const sameUnit =
-    a.unit && b.unit && a.unit.value.toLowerCase() === b.unit.value.toLowerCase();
-  if (sameUnit) return Math.min(a.unitSizeEst ?? Infinity, b.unitSizeEst ?? Infinity) === Infinity
-    ? null
-    : Math.min(a.unitSizeEst ?? Infinity, b.unitSizeEst ?? Infinity);
-  if (a.unitSizeEst !== null && b.unitSizeEst !== null) return Math.min(a.unitSizeEst, b.unitSizeEst);
-  return a.unitSizeEst ?? b.unitSizeEst ?? null;
-}
-
-function locationFactor(a: Stint, b: Stint, cfg: ScoringConfig): number {
+function locationFactor(a: Affiliation, b: Affiliation, cfg: ScoringConfig): number {
+  const k = cfg.entity;
   const la = a.location;
   const lb = b.location;
-  if (!la || !lb) return cfg.coworker.locationUnknown;
+  if (!la || !lb) return k.locationUnknown;
   if (la.city && lb.city && la.city.toLowerCase() === lb.city.toLowerCase()) {
-    return cfg.coworker.locationSameCity;
+    return k.locationSameCity;
   }
   if (la.country && lb.country) {
     return la.country.toLowerCase() === lb.country.toLowerCase()
-      ? cfg.coworker.locationSameCountry
-      : cfg.coworker.locationDifferent;
+      ? k.locationSameCountry
+      : k.locationDifferent;
   }
-  return cfg.coworker.locationUnknown;
+  return k.locationUnknown;
 }
 
-function seniorityFactor(a: Stint, b: Stint, cfg: ScoringConfig): number {
-  if (!a.seniority || !b.seniority) return cfg.coworker.seniorityUnknown;
+function seniorityFactor(c: EntityCandidate, cfg: ScoringConfig): number {
+  const k = cfg.entity;
+  const a = c.from;
+  const b = c.to;
+  if (!a.seniority || !b.seniority) return k.seniorityUnknown;
+
   const gap = Math.abs(seniorityTier(a.seniority.value) - seniorityTier(b.seniority.value));
-  const sameUnit = Boolean(a.unit && b.unit && a.unit.value.toLowerCase() === b.unit.value.toLowerCase());
   const sameFunction = a.function && b.function && a.function.value === b.function.value;
+  // A narrower entity kind means they shared a team, not just an employer, which
+  // is what makes a manager-report relationship likely rather than coincidental.
+  const narrowEntity = c.entityKind === 'company_unit' || c.entityKind === 'company_cohort';
 
-  // A likely manager-report pair is the strongest edge that exists: same unit,
-  // same function, two or more tiers apart.
-  if (sameUnit && sameFunction && gap >= 2) return cfg.coworker.seniorityManagerReport;
-  if (gap === 0) return cfg.coworker.senioritySameTier;
-  if (gap === 1) return cfg.coworker.seniorityOneApart;
-  if (gap >= 3 && !sameUnit) return cfg.coworker.seniorityFarNoUnit;
-  return cfg.coworker.seniorityOneApart;
+  if (narrowEntity && sameFunction && gap >= 2) return k.seniorityManagerReport;
+  if (gap === 0) return k.senioritySameTier;
+  if (gap === 1) return k.seniorityOneApart;
+  if (gap >= 3 && !narrowEntity) return k.seniorityFarNoUnit;
+  return k.seniorityOneApart;
 }
 
-export function scoreCoworker(c: CoworkerCandidate, cfg: ScoringConfig): Edge {
-  const k = cfg.coworker;
-  const unitSize = sharedUnitSize(c.fromStint, c.toStint);
+/**
+ * The one scorer for every entity kind.
+ *
+ * Only `base` varies by kind; the discrimination between a 40,000-person
+ * consultancy and a 12-person startup arrives as `sizeEst` from extraction. That
+ * is why extraction quality bounds the whole system: this function is only as good
+ * as the narrowest entity the extractor managed to identify.
+ *
+ * Artifacts are rejected rather than scored here. A shared patent at a huge
+ * employer would be shredded by the size factor, so proof bypasses the multiplier
+ * chain entirely — see scoreArtifact.
+ */
+export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
+  if (c.entityKind === 'artifact') {
+    throw new Error(
+      'scoreEntity received an artifact candidate; artifacts score by override via scoreArtifact',
+    );
+  }
+
+  const base = cfg.base[c.entityKind];
+  if (base === undefined) {
+    throw new Error(`no base rate configured for entity kind '${c.entityKind}'`);
+  }
+
+  const k = cfg.entity;
 
   const factors: Record<string, number> = {
-    base: k.base,
-    unitSize: unitSize === null
-      ? k.unitSizeUnknown
-      : bucketFactor(unitSize, k.unitSize, k.unitSizeAbove),
-    overlapMonths: bucketFactor(c.overlap.months, k.overlapMonths, k.overlapMonthsAbove),
+    base,
+    size: c.sizeEst === null
+      ? k.sizeUnknown
+      : bucketFactor(c.sizeEst, k.size, k.sizeAbove),
+    duration: bucketFactor(c.overlap.months, k.durationMonths, k.durationMonthsAbove),
+    gap: gapFactor(c.gapMonths, c.sizeEst, cfg),
     function: (() => {
       const rel = functionRelation(
-        c.fromStint.function?.value ?? null,
-        c.toStint.function?.value ?? null,
+        c.from.function?.value ?? null,
+        c.to.function?.value ?? null,
         cfg,
       );
       return rel === 'same' ? k.functionSame
@@ -7153,38 +7345,39 @@ export function scoreCoworker(c: CoworkerCandidate, cfg: ScoringConfig): Edge {
         : rel === 'distant' ? k.functionDistant
         : k.functionUnknown;
     })(),
-    location: locationFactor(c.fromStint, c.toStint, cfg),
-    seniority: seniorityFactor(c.fromStint, c.toStint, cfg),
+    location: locationFactor(c.from, c.to, cfg),
+    seniority: seniorityFactor(c, cfg),
     recency: c.endedYearsAgo === null
       ? k.recencyUnknown
       : bucketFactor(c.endedYearsAgo, k.recencyYears, k.recencyYearsAbove),
-    // Endpoint uncertainty from interval math multiplies in directly: a poorly
-    // dated overlap scores below a well dated one of the same length.
+    // Endpoint uncertainty from interval math multiplies in directly: a
+    // poorly-dated overlap scores below a well-dated one of the same length.
     intervalConfidence: c.overlap.confidence,
   };
 
   const raw = Object.values(factors).reduce((acc, f) => acc * f, 1);
-  const probability = Math.min(cfg.edgeClamp, raw);
 
   return {
-    kind: 'coworker',
+    kind: 'entity',
     fromPersonId: c.fromPersonId,
     toPersonId: c.toPersonId,
-    probability,
+    probability: Math.min(cfg.edgeClamp, raw),
     factors,
     evidence: {
-      kind: 'coworker',
-      orgId: c.orgId,
-      orgName: c.orgName,
-      unit: c.fromStint.unit?.value ?? c.toStint.unit?.value ?? null,
-      unitSizeEst: unitSize,
-      city: c.fromStint.location?.city ?? c.toStint.location?.city ?? null,
+      kind: 'entity',
+      entityId: c.entityId,
+      entityName: c.entityName,
+      entityKind: c.entityKind,
+      sizeEst: c.sizeEst,
+      sizeBasis: c.from.sizeBasis ?? c.to.sizeBasis,
+      city: c.from.location?.city ?? c.to.location?.city ?? null,
       months: c.overlap.months,
+      gapMonths: c.gapMonths ?? 0,
       intervalConfidence: c.overlap.confidence,
-      fromTitle: c.fromStint.titleRaw,
-      toTitle: c.toStint.titleRaw,
-      fromYear: c.fromStint.interval.start.kind === 'known' ? c.fromStint.interval.start.at.year : null,
-      toYear: c.toStint.interval.start.kind === 'known' ? c.toStint.interval.start.at.year : null,
+      fromRole: c.from.roleRaw,
+      toRole: c.to.roleRaw,
+      fromYear: c.from.interval.start.kind === 'known' ? c.from.interval.start.at.year : null,
+      toYear: c.to.interval.start.kind === 'known' ? c.to.interval.start.at.year : null,
     },
   };
 }
@@ -7192,17 +7385,35 @@ export function scoreCoworker(c: CoworkerCandidate, cfg: ScoringConfig): Edge {
 
 - [ ] **Step 9: Run tests to verify they pass**
 
-Run: `npx vitest run tests/score/coworker.test.ts`
+Run: `npx vitest run tests/score/entity.test.ts`
 Expected: PASS, all cases.
 
-- [ ] **Step 10: Commit**
+- [ ] **Step 10: Run the purity guard, the full suite, and typecheck**
+
+Run: `npm test && npx tsc --noEmit`
+Expected: all clean. `src/score/` now exists, so the purity guard inspects it for the first
+time — note that `loadScoringConfig` reads a file at startup, which the guard permits, but
+nothing in the scoring path may touch the network, env, or clock.
+
+- [ ] **Step 11: Commit**
 
 ```bash
-git add config/scoring.toml src/score/config.ts src/score/coworker.ts tests/score/
-git commit -m "feat: scoring config and coworker edge scorer with unit-size-over-company-size rule"
-```
+git add config/scoring.toml src/score/config.ts src/score/entity.ts tests/score/
+git commit -m "feat: one entity scorer for all kinds, with a size-gated gap factor
 
----
+Replaces the separate coworker and education scorers. The only per-kind value is
+a base rate; discrimination comes from sizeEst, which extraction supplies. A
+dated degree programme outscores a bare school and an MBA cohort lands near a
+small-company overlap, both without a special case.
+
+The gap factor handles sequential affiliations, gated on size: at a 30-person
+startup a one-year gap keeps 55% of the edge, at a 40,000-person consultancy it
+keeps 8% and the floor removes it. An untimed affiliation gets its own row rather
+than being treated as the widest gap, because undated is a state, not a distance.
+
+Artifact candidates are rejected here by design — proof bypasses the multiplier
+chain, since size would otherwise shred a shared patent at a large employer."
+```
 
 ## Task 18: Education and internal edge scorers
 
