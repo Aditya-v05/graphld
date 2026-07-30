@@ -2353,11 +2353,32 @@ export class ShapeError extends Error {
 }
 
 const HTML_START = /^\s*(<!doctype|<html)/i;
-const CHALLENGE_MARKERS = [
-  'just a moment',
+
+/** HTML markup anywhere in the body, including inside a JSON string value. */
+const HTML_ANYWHERE = /<(!doctype|html|head|body|script)\b/i;
+
+/**
+ * Markers split by ambiguity, because the discriminator is not whether the body
+ * parses as JSON — that was tried and merely moved the failure.
+ *
+ * Unambiguous tokens are Cloudflare-specific and never appear in profile content,
+ * so they are trusted anywhere in any body. This is what catches a block page
+ * wrapped in a JSON envelope, which a parseability gate lets through as `ok`.
+ */
+const CHALLENGE_MARKERS_STRONG = [
   'cf-challenge',
   'cf_chl',
   'enable javascript and cookies',
+];
+
+/**
+ * Ambiguous phrases really do occur in legitimate profile text — a bio reading
+ * "Please wait just a moment" must not abort a healthy run. They only count when
+ * the body is not JSON, or carries HTML markup, i.e. when it looks like a page
+ * rather than data.
+ */
+const CHALLENGE_MARKERS_WEAK = [
+  'just a moment',
   'attention required',
 ];
 
@@ -2382,20 +2403,28 @@ export function classifyResponse(opts: {
   // expired session as though it were a transient network blip, exhausting
   // retries and surfacing a generic ProviderError instead of the diagnosable
   // AuthExpiredError that tells the operator to refresh credentials.
-  if (opts.status >= 300 && opts.status < 400) return 'auth';
+  //
+  // 304 is excluded: it is not a redirect and a cache-fresh response is
+  // legitimate. This client sends no conditional requests today, so the case is
+  // inert, but a blanket 3xx rule would misclassify one the day it does.
+  if (opts.status >= 300 && opts.status < 400 && opts.status !== 304) return 'auth';
 
   // HTML where JSON was expected means a login page or an interstitial.
   if (HTML_START.test(opts.body)) return 'auth';
   if ((opts.contentType ?? '').includes('text/html')) return 'auth';
 
-  // Challenge markers are only meaningful in a body that is NOT valid JSON. A
-  // Cloudflare interstitial is never valid JSON, but a person's bio legitimately
-  // might contain "just a moment" — and scanning a parseable JSON body for those
-  // phrases aborts a healthy run and sends the operator chasing a credential
-  // refresh that fixes nothing.
-  if (!parsesAsJson(opts.body)) {
-    const lower = opts.body.slice(0, 2000).toLowerCase();
-    if (CHALLENGE_MARKERS.some((m) => lower.includes(m))) return 'auth';
+  const lower = opts.body.toLowerCase();
+
+  // Cloudflare-specific tokens are trusted anywhere, including inside a JSON
+  // string value. Some gateways return a block page wrapped in a JSON envelope,
+  // and gating on parseability alone would pass that through as `ok` — the same
+  // failure this function exists to prevent, merely relocated.
+  if (CHALLENGE_MARKERS_STRONG.some((m) => lower.includes(m))) return 'auth';
+
+  // Ambiguous phrases count only when the body looks like a page rather than
+  // data: unparseable, or carrying HTML markup.
+  if (!parsesAsJson(opts.body) || HTML_ANYWHERE.test(opts.body)) {
+    if (CHALLENGE_MARKERS_WEAK.some((m) => lower.slice(0, 4000).includes(m))) return 'auth';
   }
 
   if (opts.status === 429 || opts.status >= 500) return 'transport';
@@ -2533,7 +2562,14 @@ function stableStringify(value: unknown): string {
 
   if (typeof value !== 'object') return JSON.stringify(value) ?? 'null';
 
-  if (value instanceof Date) return `"Date:${value.toISOString()}"`;
+  if (value instanceof Date) {
+    // An invalid date would throw RangeError from toISOString, breaking the
+    // TypeError contract every other guard here uses.
+    if (Number.isNaN(value.getTime())) {
+      throw new TypeError('cache key payload contains an invalid Date');
+    }
+    return `"Date:${value.toISOString()}"`;
+  }
 
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
 
@@ -2545,6 +2581,15 @@ function stableStringify(value: unknown): string {
     throw new TypeError(
       `cache key payload contains a non-plain object (${value.constructor?.name ?? 'unknown'}); ` +
         `its state is not enumerable and distinct values would collide silently`,
+    );
+  }
+
+  // Object.entries ignores symbol keys, so two payloads differing only in a
+  // symbol-keyed property would hash identically — a silent collision of exactly
+  // the kind the guards above exist to prevent.
+  if (Object.getOwnPropertySymbols(value).length > 0) {
+    throw new TypeError(
+      'cache key payload contains symbol-keyed properties, which are not hashable',
     );
   }
 
