@@ -11,7 +11,7 @@ const LEGAL_SUFFIXES = [
   'private limited', 'pvt ltd', 'pvt limited',
   'gmbh', 'ag', 'sa', 'sas', 'bv', 'nv', 'oy', 'ab', 'as',
   'plc', 'llc', 'llp', 'lp', 'ltd', 'limited',
-  'incorporated', 'inc', 'corporation', 'corp', 'company',
+  'incorporated', 'inc', 'corporation', 'corp', 'company', 'co',
   'holdings', 'group',
 ];
 
@@ -105,6 +105,12 @@ export function resolveEntityId(
  * intake would give both the wrong size.
  */
 export function childEntityId(parentId: string, kind: EntityKind, label: string): string {
+  // Child entities nest exactly one level: a unit or cohort belongs to a company
+  // or school, never to another unit. parentOf splits on the first separator, so
+  // a two-level id would silently yield a truncated parent.
+  if (parentId.includes(CHILD_SEP)) {
+    throw new Error(`childEntityId: parent is already a child entity: ${parentId}`);
+  }
   return `${kind}:${parentId}${CHILD_SEP}${normalizeEntityName(label)}`;
 }
 

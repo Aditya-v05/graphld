@@ -12,6 +12,7 @@ const ALIASES: AliasMap = {
   'google': 'company:google',
   'alphabet': 'company:google',
   'stripe': 'company:stripe',
+  'jpmorgan chase': 'company:jpmorgan',
   'mit': 'school:mit',
   'massachusetts institute of technology': 'school:mit',
 };
@@ -33,7 +34,7 @@ describe('normalizeEntityName', () => {
   });
 
   it('strips punctuation and collapses whitespace', () => {
-    expect(normalizeEntityName('J.P. Morgan   Chase & Co.')).toBe('jp morgan chase co');
+    expect(normalizeEntityName('J.P. Morgan   Chase & Co.')).toBe('jp morgan chase');
   });
 
   it('does not strip a suffix word that is part of the name', () => {
@@ -79,6 +80,18 @@ describe('resolveEntityId — companies', () => {
     const a = resolveEntityId('company', { name: 'Delta Airlines' }, ALIASES);
     const b = resolveEntityId('company', { name: 'Delta Dental' }, ALIASES);
     expect(a).not.toBe(b);
+  });
+
+  it('collapses a company name with and without its legal-form suffix', () => {
+    // "JPMorgan Chase & Co." is the bank's registered name; profiles use both
+    // forms, and splitting them means two real colleagues get no path.
+    expect(resolveEntityId('company', { name: 'JPMorgan Chase & Co.' }, ALIASES))
+      .toBe(resolveEntityId('company', { name: 'JPMorgan Chase' }, ALIASES));
+  });
+
+  it('collapses a bare trailing Co', () => {
+    expect(resolveEntityId('company', { name: 'Acme Co' }, ALIASES))
+      .toBe(resolveEntityId('company', { name: 'Acme' }, ALIASES));
   });
 });
 
@@ -175,5 +188,10 @@ describe('childEntityId and parentOf', () => {
     const id = childEntityId('school:mit', 'program', 'MBA 2016');
     expect(id).toBe('program:school:mit|mba 2016');
     expect(parentOf(id)).toBe('school:mit');
+  });
+
+  it('refuses to nest a child under another child', () => {
+    const unit = childEntityId('company:domain:hsbc.com', 'company_unit', 'Global Markets');
+    expect(() => childEntityId(unit, 'company_cohort', 'APM 2017')).toThrow(/already a child/);
   });
 });
