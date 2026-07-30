@@ -71,6 +71,29 @@ describe('canonicalSlug', () => {
     expect(canonicalSlug('//linkedin.com/in/jane')).toBe('jane');
   });
 
+  it('accepts an uppercase /IN/ path segment', () => {
+    // Hand-entered data really does contain this; the previous regex matched it
+    // case-insensitively and a refactor silently dropped that.
+    expect(canonicalSlug('https://linkedin.com/IN/jane')).toBe('jane');
+    expect(canonicalSlug('https://linkedin.com/In/jane')).toBe('jane');
+  });
+
+  it('fails closed on embedded control characters', () => {
+    expect(canonicalSlug('https://linkedin.com/in/jane\nhttps://evil.com')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com/in/ja\tne')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com/in/ja\rne')).toBeNull();
+  });
+
+  it('rejects non-web schemes even on the real host', () => {
+    expect(canonicalSlug('ftp://linkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('file://linkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('ws://linkedin.com/in/jane')).toBeNull();
+  });
+
+  it('accepts a root-qualified host', () => {
+    expect(canonicalSlug('https://linkedin.com./in/jane')).toBe('jane');
+  });
+
   it('returns null for a company url', () => {
     expect(canonicalSlug('https://www.linkedin.com/company/acme')).toBeNull();
   });
