@@ -35,6 +35,21 @@ describe('classifyResponse', () => {
     expect(classifyResponse({ status: 500, contentType: 'application/json', body: '{}' })).toBe('transport');
     expect(classifyResponse({ status: 502, contentType: 'application/json', body: '{}' })).toBe('transport');
   });
+
+  it('does not flag a valid JSON body merely because it contains a challenge phrase', () => {
+    const body = '{"people":[{"bio":"Please wait just a moment while I check."}]}';
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('ok');
+  });
+
+  it('still classifies a real HTML interstitial containing the phrase as auth', () => {
+    const body = '<html><head><title>Just a moment...</title></head><body>please wait</body></html>';
+    expect(classifyResponse({ status: 200, contentType: 'text/html', body })).toBe('auth');
+  });
+
+  it('classifies 301 and 302 as auth even with an empty body', () => {
+    expect(classifyResponse({ status: 301, contentType: null, body: '' })).toBe('auth');
+    expect(classifyResponse({ status: 302, contentType: null, body: '' })).toBe('auth');
+  });
 });
 
 describe('assertNotEmpty', () => {
