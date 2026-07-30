@@ -1444,6 +1444,7 @@ const ALIASES: AliasMap = {
   'google': 'company:google',
   'alphabet': 'company:google',
   'stripe': 'company:stripe',
+  'jpmorgan chase': 'company:jpmorgan',
   'mit': 'school:mit',
   'massachusetts institute of technology': 'school:mit',
 };
@@ -1465,7 +1466,9 @@ describe('normalizeEntityName', () => {
   });
 
   it('strips punctuation and collapses whitespace', () => {
-    expect(normalizeEntityName('J.P. Morgan   Chase & Co.')).toBe('jp morgan chase co');
+    // Periods are removed outright rather than replaced by a space, so "J.P."
+    // collapses to "jp"; "& Co." is a legal-form suffix and is stripped.
+    expect(normalizeEntityName('J.P. Morgan   Chase & Co.')).toBe('jp morgan chase');
   });
 
   it('does not strip a suffix word that is part of the name', () => {
@@ -1511,6 +1514,18 @@ describe('resolveEntityId — companies', () => {
     const a = resolveEntityId('company', { name: 'Delta Airlines' }, ALIASES);
     const b = resolveEntityId('company', { name: 'Delta Dental' }, ALIASES);
     expect(a).not.toBe(b);
+  });
+
+  it('collapses a company name with and without its legal-form suffix', () => {
+    // "JPMorgan Chase & Co." is the bank's registered name; profiles use both
+    // forms, and splitting them means two real colleagues get no path.
+    expect(resolveEntityId('company', { name: 'JPMorgan Chase & Co.' }, ALIASES))
+      .toBe(resolveEntityId('company', { name: 'JPMorgan Chase' }, ALIASES));
+  });
+
+  it('collapses a bare trailing Co', () => {
+    expect(resolveEntityId('company', { name: 'Acme Co' }, ALIASES))
+      .toBe(resolveEntityId('company', { name: 'Acme' }, ALIASES));
   });
 });
 
@@ -1586,6 +1601,11 @@ describe('childEntityId and parentOf', () => {
 
   it('is not equal to its own parent', () => {
     expect(childEntityId(parent, 'company_unit', 'Payments')).not.toBe(parent);
+  });
+
+  it('refuses to nest a child under another child', () => {
+    const unit = childEntityId('company:domain:hsbc.com', 'company_unit', 'Global Markets');
+    expect(() => childEntityId(unit, 'company_cohort', 'APM 2017')).toThrow(/already a child/);
   });
 
   it('recovers the parent id', () => {
@@ -1721,6 +1741,12 @@ export function resolveEntityId(
  * intake would give both the wrong size.
  */
 export function childEntityId(parentId: string, kind: EntityKind, label: string): string {
+  // Child entities nest exactly one level: a unit or cohort belongs to a company
+  // or school, never to another unit. parentOf splits on the first separator, so
+  // a two-level id would silently yield a truncated parent rather than null.
+  if (parentId.includes(CHILD_SEP)) {
+    throw new Error(`childEntityId: parent is already a child entity: ${parentId}`);
+  }
   return `${kind}:${parentId}${CHILD_SEP}${normalizeEntityName(label)}`;
 }
 
@@ -1784,6 +1810,7 @@ export function loadAliases(path: string): AliasMap {
   "mckinsey company": "company:mckinsey",
   "goldman sachs": "company:goldman-sachs",
   "jp morgan": "company:jpmorgan",
+  "jp morgan chase": "company:jpmorgan",
   "jpmorgan chase": "company:jpmorgan",
   "morgan stanley": "company:morgan-stanley",
   "salesforce": "company:salesforce",
