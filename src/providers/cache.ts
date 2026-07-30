@@ -65,9 +65,24 @@ function stableStringify(value: unknown): string {
 /** Keys become filenames, so the charset is constrained. cacheKey output conforms. */
 const SAFE_KEY = /^[A-Za-z0-9._-]+$/;
 
+/**
+ * The namespace is caller-supplied and may legitimately contain characters that
+ * cannot appear in a filename — Apify actor ids look like
+ * `harvestapi~linkedin-profile-scraper`, and `~` is outside SAFE_KEY. Sanitising
+ * here keeps `cacheKey`'s promise that its output is always a usable key, rather
+ * than making every caller remember to pre-clean.
+ *
+ * Namespaces are code-level literals, not user input, so the theoretical
+ * collision between two namespaces differing only in unsafe characters is not
+ * reachable in practice.
+ */
+function safeNamespace(namespace: string): string {
+  return namespace.replace(/[^A-Za-z0-9._-]/g, '-');
+}
+
 export function cacheKey(namespace: string, payload: unknown): string {
   const hash = createHash('sha1').update(stableStringify(payload)).digest('hex');
-  return `${namespace}-${hash}`;
+  return `${safeNamespace(namespace)}-${hash}`;
 }
 
 /**
