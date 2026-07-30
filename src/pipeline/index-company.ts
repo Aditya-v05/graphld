@@ -5,6 +5,7 @@ import { peopleSearchBody } from '../providers/apollo.js';
 import type { HarvestClient } from '../providers/harvest.js';
 import type { LlmClient } from '../providers/llm.js';
 import { normalizeApolloPeople } from '../normalize/apollo.js';
+import { bridgeEntityAliases } from './entity-bridge.js';
 import { defaultHarvestAccessors, normalizeHarvestProfiles } from '../normalize/harvest.js';
 import { mergePeople } from '../normalize/merge.js';
 import { estimateSizes } from '../normalize/unitsize.js';
@@ -128,9 +129,13 @@ export async function indexCompany(
 
   // Tier 3: deep enrichment, once, over the deduplicated union — never per-source.
   const profilesRaw = await deps.harvest.profiles([...union].sort().map(profileUrlFor));
+  // Apollo discovered these with real domains; register them as aliases so a
+  // Harvest position with no domain resolves to the same id. See entity-bridge.
+  const aliases = bridgeEntityAliases(deps.aliases, apolloNorm.entities);
+
   const harvestPeople = await normalizeHarvestProfiles(profilesRaw, {
     side: opts.side,
-    aliases: deps.aliases,
+    aliases,
     llm: deps.llm,
     fetchedAt: deps.fetchedAt,
   });

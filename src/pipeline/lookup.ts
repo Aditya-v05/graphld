@@ -3,6 +3,7 @@ import type { AppConfig } from '../config.js';
 import type { ScoringConfig } from '../score/config.js';
 import { peopleSearchBody } from '../providers/apollo.js';
 import { normalizeApolloPeople } from '../normalize/apollo.js';
+import { bridgeEntityAliases } from './entity-bridge.js';
 import { normalizeHarvestProfiles } from '../normalize/harvest.js';
 import { mergePeople } from '../normalize/merge.js';
 import { estimateSizes } from '../normalize/unitsize.js';
@@ -81,9 +82,16 @@ export async function lookup(
 
   const urls = shortlist.map((p) => p.linkedinUrlRaw).filter((u): u is string => u !== null);
   const profilesRaw = await deps.harvest.profiles(urls);
+
+  // Apollo discovered this company with a real domain; register it as an alias so a
+  // Harvest position carrying no domain resolves to the same id. Without this the
+  // two providers split one employer into two entities, the entity lookup misses,
+  // and every affiliation there loses its size estimate. See entity-bridge.
+  const aliases = bridgeEntityAliases(deps.aliases, rosterNorm.entities);
+
   const deep = await normalizeHarvestProfiles(profilesRaw, {
     side: 'external',
-    aliases: deps.aliases,
+    aliases,
     llm: deps.llm,
     fetchedAt: deps.fetchedAt,
   });

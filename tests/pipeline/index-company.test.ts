@@ -89,6 +89,9 @@ const HARVEST_PROFILES = [
     name: 'Only In Apollo',
     location: null,
     experience: [
+      // Neither aliased nor domain-bridged, so this one must land in the
+      // unresolved diagnostic — that list is how the alias file grows.
+      { companyName: 'Tiny Startup Pvt Ltd', position: 'Founding Engineer', startDate: 'Jan 2021', endDate: 'Jan 2023' },
       { companyName: 'Ourco', position: 'Account Executive', startDate: 'Feb 2023', endDate: 'Present' },
     ],
     education: [],
@@ -231,7 +234,32 @@ describe('indexCompany — diagnostics', () => {
   it('surfaces entity names that fell through to name hashing', async () => {
     const { deps } = makeDeps();
     const r = await indexCompany(deps, opts);
-    // "Ourco" is not in the alias map, so it should be reported for review.
-    expect(r.unresolvedEntities).toContain('ourco');
+    // A past employer that is neither in the alias file nor domain-bridged falls
+    // through to a name hash, and must be reported so the alias file can grow.
+    expect(r.unresolvedEntities).toContain('tiny startup');
+  });
+
+  it('no longer reports the indexed company itself as unresolved', async () => {
+    const { deps } = makeDeps();
+    const r = await indexCompany(deps, opts);
+    // Apollo supplies this one's domain, and the entity bridge registers it as an
+    // alias before Harvest normalisation, so both providers land on the same
+    // domain-derived id. Before the bridge, a domainless Harvest position produced
+    // company:name:ourco, split the employer in two, and lost its size estimate.
+    expect(r.unresolvedEntities).not.toContain('ourco');
+  });
+
+  it('gives every affiliation at the indexed company a size estimate', async () => {
+    // The observable consequence of the bridge: the entity lookup hits, so
+    // estimateSizes can age Apollo's headcount instead of leaving sizeEst null and
+    // dropping the affiliation into the unknown-size scoring bucket.
+    const { deps } = makeDeps();
+    await indexCompany(deps, opts);
+    const stored = loadPeople(deps.db, 'internal');
+    const atOurco = stored.flatMap((p) =>
+      p.affiliations.filter((a) => a.entityId === 'company:domain:ourco.com'),
+    );
+    expect(atOurco.length).toBeGreaterThan(0);
+    expect(atOurco.every((a) => a.sizeEst !== null)).toBe(true);
   });
 });
