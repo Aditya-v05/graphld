@@ -2107,7 +2107,7 @@ export interface IdentityKey {
 /**
  * Slug path within a LinkedIn profile URL, applied to a parsed pathname only.
  *
- * Case-insensitive: `/IN/jane` is a real shape that appears in hand-entered data.
+ * Case-insensitive: `/IN/jane` is a real shape in hand-entered data.
  * `;` is excluded so legacy matrix parameters (`/in/jsmith;jsessionid=...`) do not
  * become part of the identity.
  */
@@ -2115,41 +2115,73 @@ const SLUG_PATH = /^\/in\/([^/;]+)/i;
 
 const LINKEDIN_HOST = 'linkedin.com';
 
-/** Only real web URLs name a LinkedIn profile. ftp:, file:, ws: do not. */
+/** Only real web URLs name a LinkedIn profile. ftp:, file:, ws:, javascript: do not. */
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
 
 /**
- * The WHATWG URL parser silently strips tab, newline and carriage return from
- * anywhere in the input, so `…/in/jane\nhttps://evil.com` collapses into one URL
- * with pathname `/in/janehttps://evil.com` and yields the garbage slug
- * `janehttps:`. Reject such input outright rather than canonicalising nonsense
- * into a person's identity.
+ * A scheme, anchored at the start. Testing `raw.includes('://')` instead matches a
+ * `://` anywhere — including inside a query parameter echoing another URL — which
+ * suppresses the https prefix on a schemeless input and makes it unparseable.
  */
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const SCHEME_AT_START = /^[a-z][a-z0-9+.-]*:/i;
 
 /**
- * Reduce any LinkedIn profile URL shape to its `/in/<slug>` component,
- * lowercased. Returns null for company URLs, non-LinkedIn hosts, and empty
- * input. The slug is user-editable, so it is a secondary key only.
+ * Whitespace or a control character in the *interior* of a URL.
+ *
+ * A valid URL has none: a real space is percent-encoded. An interior occurrence
+ * means the input was mangled or is adversarial, and the parser's handling of them
+ * is treacherous — WHATWG strips tab, LF and CR from anywhere in the string, so
+ * `.../in/jane<LF>https://evil.com` silently collapses into one URL and yields the
+ * garbage slug `janehttps:`. U+2028 and U+2029 survive parsing but are then
+ * swallowed by the slug capture to the same effect.
+ *
+ * Enumerating separators by hand has now failed twice. `\s` covers every Unicode
+ * space, both line separators, NBSP and the BOM; the explicit ranges add the C0 and
+ * C1 controls that `\s` omits. Leading and trailing whitespace is stripped before
+ * this runs, so an ordinary CSV artifact such as a trailing CRLF is accepted rather
+ * than rejected.
+ */
+const INTERIOR_JUNK = /[\s\u0000-\u001f\u007f-\u009f]/;
+
+/** A decoded slug can contain neither a path separator nor whitespace. */
+const BAD_IN_SLUG = /[/\s]/;
+
+/**
+ * Reduce any LinkedIn profile URL to its `/in/<slug>` identity, or null.
+ *
+ * The complete rule, in order. Each clause exists because omitting it produced a
+ * real defect: three successive attempts at this function fixed the case they were
+ * shown and broke another, so the ordering below is the specification, not an
+ * implementation detail.
+ *
+ *  1. falsy input                                  -> null
+ *  2. trim first, so ordinary surrounding whitespace
+ *     and CSV line endings are harmless
+ *  3. empty after trimming                         -> null
+ *  4. interior whitespace or control character      -> null
+ *  5. scheme: leading `//` -> `https:`; scheme at
+ *     start -> as given; otherwise -> `https://`
+ *  6. unparseable                                  -> null
+ *  7. protocol not http/https                      -> null
+ *  8. host, lowercased, one trailing dot stripped:
+ *     must be linkedin.com, or a subdomain with a
+ *     non-empty leftmost label                     -> else null
+ *  9. pathname must match /in/<slug>, case-insensitively
+ * 10. percent-decode keeping the raw value on a
+ *     malformed escape; lowercase; trim; reject a
+ *     slug containing a separator or whitespace
  */
 export function canonicalSlug(url: string | null | undefined): string | null {
   if (!url) return null;
 
-  // Fail closed on control characters before parsing — see CONTROL_CHARS.
-  if (CONTROL_CHARS.test(url)) return null;
-
   const raw = url.trim();
   if (raw === '') return null;
 
-  // Parse the host rather than pattern-matching a substring. A regex that looks
-  // for "linkedin.com/in/<slug>" anywhere in the string also accepts
-  // "example.com/linkedin.com/in/jane" and
-  // "example.com/track?redirect=https://linkedin.com/in/jane", which would let an
-  // attacker-controlled or merely malformed URL become a person's canonical
-  // identity and merge two unrelated records.
+  if (INTERIOR_JUNK.test(raw)) return null;
+
   const withScheme = raw.startsWith('//')
     ? `https:${raw}`
-    : raw.includes('://')
+    : SCHEME_AT_START.test(raw)
       ? raw
       : `https://${raw}`;
 
@@ -2165,9 +2197,12 @@ export function canonicalSlug(url: string | null | undefined): string | null {
   // A root-qualified FQDN ("linkedin.com.") is DNS-equivalent to the bare host.
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
 
-  // Exact host, or a locale subdomain such as in./uk./www. Anything else — a
-  // lookalike like mylinkedin.com, or linkedin.com.evil.com — is rejected.
-  if (host !== LINKEDIN_HOST && !host.endsWith(`.${LINKEDIN_HOST}`)) return null;
+  // Exact host, or a subdomain with a non-empty leftmost label. The length test
+  // rejects a bare ".linkedin.com", whose empty label satisfies endsWith trivially.
+  const isExact = host === LINKEDIN_HOST;
+  const isSubdomain =
+    host.endsWith(`.${LINKEDIN_HOST}`) && host.length > LINKEDIN_HOST.length + 1;
+  if (!isExact && !isSubdomain) return null;
 
   const m = SLUG_PATH.exec(parsed.pathname);
   if (!m?.[1]) return null;
@@ -2179,7 +2214,8 @@ export function canonicalSlug(url: string | null | undefined): string | null {
     // Malformed escape: keep the raw slug rather than dropping the person.
   }
   slug = slug.toLowerCase().trim();
-  return slug.length > 0 ? slug : null;
+  if (slug === '' || BAD_IN_SLUG.test(slug)) return null;
+  return slug;
 }
 
 function normalizeName(name: string): string {
