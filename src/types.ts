@@ -22,8 +22,6 @@ export function seniorityTier(s: Seniority): number {
   return SENIORITY_TIERS.indexOf(s);
 }
 
-export type DegreeLevel = 'undergrad' | 'masters' | 'mba' | 'phd' | 'bootcamp' | 'other';
-
 export type YearMonth = { year: number; month?: number };
 
 export type Endpoint =
@@ -49,27 +47,6 @@ export interface Location_ {
   country: string | null;
 }
 
-export interface Stint {
-  orgNameRaw: string;
-  orgId: string | null;
-  titleRaw: string;
-  function: Derived<Function_> | null;
-  seniority: Derived<Seniority> | null;
-  unit: Derived<string> | null;
-  unitSizeEst: number | null;
-  location: Location_ | null;
-  interval: Interval;
-}
-
-export interface Education {
-  schoolNameRaw: string;
-  schoolId: string | null;
-  programRaw: string | null;
-  degreeLevel: Derived<DegreeLevel> | null;
-  cohortSizeEst: number | null;
-  interval: Interval;
-}
-
 export type Side = 'internal' | 'external';
 export type ProviderName = 'apollo' | 'harvest';
 
@@ -77,6 +54,90 @@ export interface SourceRef {
   provider: ProviderName;
   fields: string[];
   fetchedAt: string;
+}
+
+/** Result of intersecting two intervals. `confidence` carries endpoint uncertainty. */
+export interface Overlap {
+  months: number;
+  confidence: number;
+}
+
+/**
+ * Every shared history is an affiliation to an entity over a time window. What
+ * separates a company from an MBA cohort is one number — how many people were in
+ * it — so there is one shape here, not one per category. Adding a kind means
+ * adding a base rate and an extractor, never a new type or a new scorer.
+ */
+export type EntityKind =
+  | 'company'
+  | 'company_unit'
+  | 'company_cohort'
+  | 'school'
+  | 'program'
+  | 'accelerator_batch'
+  | 'fellowship'
+  | 'military_unit'
+  | 'organization'
+  | 'artifact';
+
+export const ENTITY_KINDS: readonly EntityKind[] = [
+  'company', 'company_unit', 'company_cohort', 'school', 'program',
+  'accelerator_batch', 'fellowship', 'military_unit', 'organization', 'artifact',
+];
+
+/** Artifacts are proof rather than inference, and score by override. */
+export type ArtifactKind = 'patent' | 'publication' | 'project';
+
+/**
+ * Where `sizeEst` came from. A size of 40 read off a rotational-programme label
+ * is a different kind of claim than 40 derived by ageing current headcount, and
+ * the evidence line should be able to say which.
+ */
+export type SizeBasis = 'provider' | 'title_cohort' | 'kind_prior' | 'headcount_aged';
+
+export interface Entity {
+  id: string;
+  kind: EntityKind;
+  name: string;
+  /** Companies only. */
+  domain: string | null;
+  /** Companies only; today's headcount, aged backwards when scoring old spans. */
+  headcountCurrent: number | null;
+  /** A unit, cohort, or programme belongs to its company or school. */
+  parentEntityId: string | null;
+  aliases: string[];
+}
+
+export interface Affiliation {
+  entityId: string;
+  entityKind: EntityKind;
+  entityNameRaw: string;
+  /** Job title, degree and field, batch label, rank, or board seat. */
+  roleRaw: string;
+  /** Meaningful for work kinds; null elsewhere. */
+  function: Derived<Function_> | null;
+  seniority: Derived<Seniority> | null;
+  location: Location_ | null;
+  /** People in this entity at this time. The discriminating term in scoring. */
+  sizeEst: number | null;
+  sizeBasis: SizeBasis | null;
+  /** Set only when entityKind is 'artifact'. */
+  artifactKind: ArtifactKind | null;
+  interval: Interval;
+}
+
+/**
+ * A pair signal, not an affiliation. A written recommendation is a confirmed
+ * strong tie, but it modulates an existing path rather than creating one — see
+ * spec §7.3.
+ */
+export interface Recommendation {
+  counterpartySlug: string;
+  direction: 'written' | 'received';
+  /** The shared employer at the time, when the recommendation states one. */
+  entityId: string | null;
+  /** We record that text exists; we never store the body. */
+  textPresent: boolean;
 }
 
 export interface Person {
@@ -89,60 +150,45 @@ export interface Person {
   sources: SourceRef[];
   fetchedAt: string;
   possibleDuplicate: string | null;
-  stints: Stint[];
-  educations: Education[];
+  affiliations: Affiliation[];
+  recommendations: Recommendation[];
 }
 
-export interface Org {
-  id: string;
-  name: string;
-  domain: string | null;
-  headcountCurrent: number | null;
-  industry: string | null;
-  aliases: string[];
-}
-
-/** Result of intersecting two intervals. `confidence` carries endpoint uncertainty. */
-export interface Overlap {
-  months: number;
-  confidence: number;
-}
-
-export type EdgeKind = 'coworker' | 'education' | 'internal';
+export type EdgeKind = 'entity' | 'artifact' | 'colleague';
 
 export type EdgeEvidence =
   | {
-      kind: 'coworker';
-      orgId: string;
-      orgName: string;
-      unit: string | null;
-      unitSizeEst: number | null;
+      kind: 'entity';
+      entityId: string;
+      entityName: string;
+      entityKind: EntityKind;
+      sizeEst: number | null;
+      sizeBasis: SizeBasis | null;
       city: string | null;
+      /** Months of intersection; 0 for a sequential (non-overlapping) pair. */
       months: number;
+      /** Months of separation; 0 when the affiliations overlap. */
+      gapMonths: number;
       intervalConfidence: number;
-      fromTitle: string;
-      toTitle: string;
+      fromRole: string;
+      toRole: string;
       fromYear: number | null;
       toYear: number | null;
     }
   | {
-      kind: 'education';
-      schoolId: string;
-      schoolName: string;
-      program: string | null;
-      degreeLevel: DegreeLevel | null;
-      cohortSizeEst: number | null;
-      yearsOverlapping: boolean;
-      fromYear: number | null;
-      toYear: number | null;
+      kind: 'artifact';
+      entityId: string;
+      entityName: string;
+      artifactKind: ArtifactKind;
+      year: number | null;
     }
   | {
-      kind: 'internal';
-      orgId: string;
-      orgName: string;
+      kind: 'colleague';
+      entityId: string;
+      entityName: string;
       headcount: number | null;
-      fromTitle: string;
-      toTitle: string;
+      fromRole: string;
+      toRole: string;
       rosterFetchedAt: string;
       stale: boolean;
     };
@@ -157,8 +203,8 @@ export interface Edge {
   evidence: EdgeEvidence;
   /**
    * Additional independent overlaps between the same pair, folded into
-   * `probability` by noisy-OR. Present only on a combined edge; each entry keeps
-   * its own standalone probability and evidence for rendering.
+   * `probability` by noisy-OR. Each entry keeps its standalone probability and
+   * evidence for rendering.
    */
   corroborating?: Edge[];
 }
