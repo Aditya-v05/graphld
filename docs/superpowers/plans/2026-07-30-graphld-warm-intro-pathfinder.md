@@ -1967,6 +1967,31 @@ describe('canonicalSlug', () => {
     expect(canonicalSlug('//linkedin.com/in/jane')).toBe('jane');
   });
 
+  it('accepts an uppercase /IN/ path segment', () => {
+    // Hand-entered data really does contain this; the previous regex matched it
+    // case-insensitively and a refactor silently dropped that.
+    expect(canonicalSlug('https://linkedin.com/IN/jane')).toBe('jane');
+    expect(canonicalSlug('https://linkedin.com/In/jane')).toBe('jane');
+  });
+
+  it('fails closed on embedded control characters', () => {
+    // The URL parser strips these anywhere in the input, concatenating what
+    // follows into the path and yielding a garbage slug.
+    expect(canonicalSlug('https://linkedin.com/in/jane\nhttps://evil.com')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com/in/ja\tne')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com/in/ja\rne')).toBeNull();
+  });
+
+  it('rejects non-web schemes even on the real host', () => {
+    expect(canonicalSlug('ftp://linkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('file://linkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('ws://linkedin.com/in/jane')).toBeNull();
+  });
+
+  it('accepts a root-qualified host', () => {
+    expect(canonicalSlug('https://linkedin.com./in/jane')).toBe('jane');
+  });
+
   it('handles a locale subdomain', () => {
     expect(canonicalSlug('https://in.linkedin.com/in/jane-doe-8a1')).toBe('jane-doe-8a1');
     expect(canonicalSlug('https://uk.linkedin.com/in/jane-doe-8a1/')).toBe('jane-doe-8a1');
@@ -2082,12 +2107,25 @@ export interface IdentityKey {
 /**
  * Slug path within a LinkedIn profile URL, applied to a parsed pathname only.
  *
- * `;` is excluded so legacy matrix parameters (`/in/jsmith;jsessionid=...`) do
- * not become part of the identity.
+ * Case-insensitive: `/IN/jane` is a real shape that appears in hand-entered data.
+ * `;` is excluded so legacy matrix parameters (`/in/jsmith;jsessionid=...`) do not
+ * become part of the identity.
  */
-const SLUG_PATH = /^\/in\/([^/;]+)/;
+const SLUG_PATH = /^\/in\/([^/;]+)/i;
 
 const LINKEDIN_HOST = 'linkedin.com';
+
+/** Only real web URLs name a LinkedIn profile. ftp:, file:, ws: do not. */
+const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
+
+/**
+ * The WHATWG URL parser silently strips tab, newline and carriage return from
+ * anywhere in the input, so `…/in/jane\nhttps://evil.com` collapses into one URL
+ * with pathname `/in/janehttps://evil.com` and yields the garbage slug
+ * `janehttps:`. Reject such input outright rather than canonicalising nonsense
+ * into a person's identity.
+ */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 /**
  * Reduce any LinkedIn profile URL shape to its `/in/<slug>` component,
@@ -2096,6 +2134,10 @@ const LINKEDIN_HOST = 'linkedin.com';
  */
 export function canonicalSlug(url: string | null | undefined): string | null {
   if (!url) return null;
+
+  // Fail closed on control characters before parsing — see CONTROL_CHARS.
+  if (CONTROL_CHARS.test(url)) return null;
+
   const raw = url.trim();
   if (raw === '') return null;
 
@@ -2118,7 +2160,11 @@ export function canonicalSlug(url: string | null | undefined): string | null {
     return null;
   }
 
-  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) return null;
+
+  // A root-qualified FQDN ("linkedin.com.") is DNS-equivalent to the bare host.
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+
   // Exact host, or a locale subdomain such as in./uk./www. Anything else — a
   // lookalike like mylinkedin.com, or linkedin.com.evil.com — is rejected.
   if (host !== LINKEDIN_HOST && !host.endsWith(`.${LINKEDIN_HOST}`)) return null;
