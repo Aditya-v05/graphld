@@ -21,6 +21,18 @@ api_version = "2025-04-01-preview"
 seniority_floor = "director"
 max_enrich = 80
 
+# Below this headcount, skip the shortlist entirely and take the whole roster
+# from HarvestAPI's company-employees actor, which returns each person's FULL
+# position and education history — confirmed live: 20 of 20 Huntd employees and
+# 10 of 10 Layerup employees came back with complete histories (one had 43
+# positions). For a company this size the separate per-profile scrape is pure
+# waste: same data, one actor run instead of two, and no seniority floor to
+# discard the junior person who happens to be the actual connection.
+#
+# It also covers better. Apollo knew 1 person at Huntd against Harvest's 20,
+# and 5 at Layerup against Harvest's 10.
+small_company_max = 120
+
 [pacing]
 min_delay_ms = 1500
 jitter_ms = 1200

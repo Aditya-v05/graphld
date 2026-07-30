@@ -13,6 +13,7 @@ const AppConfigSchema = z.object({
   pruning: z.object({
     seniority_floor: z.string().min(1),
     max_enrich: z.number().int().positive(),
+    small_company_max: z.number().int().positive(),
   }),
   pacing: z.object({
     min_delay_ms: z.number().int().nonnegative(),
@@ -27,7 +28,7 @@ export interface AppConfig {
   azure: { endpoint: string; deployment: string; apiVersion: string };
   ttlDays: number;
   displayFloor: number;
-  pruning: { seniorityFloor: string; maxEnrich: number };
+  pruning: { seniorityFloor: string; maxEnrich: number; smallCompanyMax: number };
   pacing: { minDelayMs: number; jitterMs: number };
   apollo: { maxRosterPages: number };
 }
@@ -45,6 +46,7 @@ export function loadAppConfig(path = 'config/app.toml'): AppConfig {
     pruning: {
       seniorityFloor: raw.pruning.seniority_floor,
       maxEnrich: raw.pruning.max_enrich,
+      smallCompanyMax: raw.pruning.small_company_max,
     },
     pacing: {
       minDelayMs: raw.pacing.min_delay_ms,

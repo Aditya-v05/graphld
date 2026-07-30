@@ -185,3 +185,148 @@ describe('ApolloClient.authCheck', () => {
     expect(n).toBe(2);
   });
 });
+
+describe('ApolloClient.searchAllPages', () => {
+  function pageResponse(page: number, totalPages: number, peoplePerPage: number[]): unknown {
+    const count = peoplePerPage[page - 1] ?? 0;
+    return {
+      pagination: { page, per_page: 100, total_entries: 999, total_pages: totalPages },
+      people: Array.from({ length: count }, (_, i) => ({ id: `p${page}-${i}` })),
+    };
+  }
+
+  it('assembles every page into one responses array', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const c = client(async (_u, init) => {
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      bodies.push(body);
+      return jsonResponse(pageResponse(body['page'] as number, 3, [2, 2, 1]));
+    });
+    const r = await c.searchAllPages((page) => peopleSearchBody({ domain: 'a.com', page }), 'roster');
+    expect(r.responses).toHaveLength(3);
+    expect(bodies.map((b) => b['page'])).toEqual([1, 2, 3]);
+  });
+
+  it('stops at pagination.total_pages', async () => {
+    let calls = 0;
+    const c = client(async (_u, init) => {
+      calls += 1;
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      return jsonResponse(pageResponse(body['page'] as number, 2, [2, 2, 2, 2]));
+    });
+    const r = await c.searchAllPages((page) => peopleSearchBody({ domain: 'a.com', page }), 'roster');
+    expect(calls).toBe(2);
+    expect(r.pagesFetched).toBe(2);
+    expect(r.totalPages).toBe(2);
+    expect(r.truncated).toBe(false);
+  });
+
+  it('stops early on a page with no people, even if total_pages promised more', async () => {
+    let calls = 0;
+    const c = client(async (_u, init) => {
+      calls += 1;
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      return jsonResponse(pageResponse(body['page'] as number, 10, [2, 0]));
+    });
+    const r = await c.searchAllPages((page) => peopleSearchBody({ domain: 'a.com', page }), 'roster');
+    expect(calls).toBe(2);
+    expect(r.pagesFetched).toBe(2);
+    expect(r.truncated).toBe(false);
+  });
+
+  it('truncates and reports it once maxPages is hit before total_pages', async () => {
+    let calls = 0;
+    const c = client(async (_u, init) => {
+      calls += 1;
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      return jsonResponse(pageResponse(body['page'] as number, 50, [2, 2, 2, 2, 2]));
+    });
+    const r = await c.searchAllPages(
+      (page) => peopleSearchBody({ domain: 'a.com', page }),
+      'roster',
+      { maxPages: 3 },
+    );
+    expect(calls).toBe(3);
+    expect(r.pagesFetched).toBe(3);
+    expect(r.totalPages).toBe(50);
+    expect(r.truncated).toBe(true);
+  });
+
+  it('does not re-fetch an already-cached page on a resumed run', async () => {
+    let calls = 0;
+    const bodyFor = (page: number) => peopleSearchBody({ domain: 'a.com', page });
+    const c = client(async (_u, init) => {
+      calls += 1;
+      const body = JSON.parse(init.body as string) as Record<string, unknown>;
+      return jsonResponse(pageResponse(body['page'] as number, 2, [2, 2]));
+    });
+    await c.searchAllPages(bodyFor, 'roster');
+    expect(calls).toBe(2);
+
+    // A second client sharing the same cache — simulating a resumed run after
+    // a session refresh — must not re-request either page.
+    const c2 = client(async () => { calls += 1; throw new Error('should not be called'); });
+    const r2 = await c2.searchAllPages(bodyFor, 'roster');
+    expect(calls).toBe(2);
+    expect(r2.responses).toHaveLength(2);
+  });
+});
+
+describe('mergeRosterPages', () => {
+  it('concatenates the people arrays across pages', () => {
+    const merged = mergeRosterPages([
+      { pagination: { page: 1 }, people: [{ id: 'a' }, { id: 'b' }] },
+      { pagination: { page: 2 }, people: [{ id: 'c' }] },
+    ]);
+    expect(merged['people']).toEqual([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+  });
+
+  it('keeps non-people fields from the first page', () => {
+    const merged = mergeRosterPages([
+      { pagination: { page: 1, total_entries: 3 }, people: [{ id: 'a' }] },
+      { pagination: { page: 2, total_entries: 3 }, people: [{ id: 'b' }] },
+    ]);
+    expect((merged['pagination'] as Record<string, unknown>)['total_entries']).toBe(3);
+  });
+
+  it('handles an empty responses array', () => {
+    expect(mergeRosterPages([])).toEqual({ people: [] });
+  });
+});
+
+describe('ApolloClient.searchCompanies', () => {
+  it('posts to the company-search endpoint', async () => {
+    const urls: string[] = [];
+    const c = client(async (u) => { urls.push(u); return jsonResponse({ organizations: [] }); });
+    await c.searchCompanies('Acme Corp');
+    expect(urls[0]).toBe('https://app.apollo.io/api/v1/mixed_companies/search');
+  });
+
+  it('sends the organization-name query', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const c = client(async (_u, init) => {
+      bodies.push(JSON.parse(init.body as string) as Record<string, unknown>);
+      return jsonResponse({ organizations: [] });
+    });
+    await c.searchCompanies('Acme Corp');
+    expect(bodies[0]!['q_organization_name']).toBe('Acme Corp');
+  });
+
+  it('caches independently of a people-search request with an equivalent-looking body', async () => {
+    let n = 0;
+    const c = client(async (u) => {
+      n += 1;
+      return u.includes('mixed_companies')
+        ? jsonResponse({ organizations: [{ name: 'Acme' }] })
+        : jsonResponse({ people: [] });
+    });
+    await c.search({ page: 1 }, 'roster');
+    await c.searchCompanies('Acme Corp');
+    expect(n).toBe(2);
+  });
+
+  it('is retried and classified the same way as a people search', async () => {
+    const c = client(async () => jsonResponse({}, 403));
+    await expect(c.searchCompanies('Acme Corp')).rejects.toThrow(/Apollo session rejected/);
+  });
+});

@@ -36,6 +36,44 @@ export interface LookupResult {
    * count colleagues for pruning, so this is surfaced rather than left silent.
    */
   rosterTruncated: boolean;
+  /** Which enrichment path ran. See `chooseEnrichment`. */
+  enrichment: EnrichmentStrategy;
+}
+
+export type EnrichmentStrategy = 'whole_roster' | 'shortlist';
+
+/**
+ * Which enrichment path to take for a target company.
+ *
+ * `whole_roster` — take every employee from HarvestAPI's company-employees
+ * actor, which returns each person's complete position and education history.
+ * One actor run covers discovery *and* enrichment, so it is both cheaper and
+ * strictly more informative than the shortlist path at small headcounts. It
+ * also avoids the shortlist's real hazard: a seniority floor discards the
+ * junior person who happens to be the actual connection, and at a 20-person
+ * company the founder's first engineer is exactly that person.
+ *
+ * `shortlist` — Apollo roster, pruned to those worth deep enrichment, then a
+ * targeted per-profile scrape. The only affordable path once a company is large
+ * enough that fetching every history would dominate the cost.
+ *
+ * Requires a company page url, because that is how the actor is addressed;
+ * without one the shortlist path is the only option available.
+ */
+export function chooseEnrichment(opts: {
+  headcount: number | null;
+  rosterSize: number;
+  companyUrl: string | null;
+  smallCompanyMax: number;
+}): EnrichmentStrategy {
+  if (opts.companyUrl === null) return 'shortlist';
+  // Apollo's estimate is the authority on size when present. Falling back to the
+  // number of people Apollo actually returned would be badly wrong in the one
+  // direction that matters: Apollo knew 1 of 20 Huntd employees, so a missing
+  // estimate must not be read as "1 person, definitely small" — but it is still
+  // a better floor than assuming a company is large.
+  const size = opts.headcount ?? opts.rosterSize;
+  return size <= opts.smallCompanyMax ? 'whole_roster' : 'shortlist';
 }
 
 /**
@@ -46,7 +84,13 @@ export interface LookupResult {
  */
 export async function lookup(
   deps: LookupDeps,
-  opts: { targetUrl: string; targetDomain: string; limit?: number },
+  opts: {
+    targetUrl: string;
+    targetDomain: string;
+    limit?: number;
+    /** The target company's LinkedIn page url; enables the whole-roster path. */
+    targetCompanyUrl?: string | null;
+  },
 ): Promise<LookupResult> {
   const targetSlug = canonicalSlug(opts.targetUrl);
   if (!targetSlug) throw new Error(`not a LinkedIn profile url: ${opts.targetUrl}`);
@@ -76,7 +120,19 @@ export async function lookup(
   if (!entity) throw new Error(`no organisation resolved for ${opts.targetDomain}`);
 
   const shallowTarget = rosterNorm.people.find((p) => p.linkedinSlug === targetSlug);
-  if (!shallowTarget) {
+
+  const enrichment = chooseEnrichment({
+    headcount: entity.headcountCurrent,
+    rosterSize: rosterNorm.people.length,
+    companyUrl: opts.targetCompanyUrl ?? null,
+    smallCompanyMax: deps.app.pruning.smallCompanyMax,
+  });
+
+  // The shortlist path prunes *around* the target, so it cannot run without
+  // having found them. The whole-roster path can: Apollo knew 1 of 20 Huntd
+  // employees, so requiring the target on Apollo's roster would reject a target
+  // that Harvest goes on to return. That check moves after the merge there.
+  if (enrichment === 'shortlist' && !shallowTarget) {
     // Never treated as "target has no path" — that would silently hand back
     // a confident-looking empty result for what might just be a stale or
     // incomplete roster fetch. A human needs to look.
@@ -86,22 +142,37 @@ export async function lookup(
     );
   }
 
-  // Prune before paying for deep enrichment.
-  const { shortlist, skipped } = pruneRoster(rosterNorm.people, shallowTarget, entity.id, {
-    seniorityFloor: deps.app.pruning.seniorityFloor as Seniority,
-    maxEnrich: deps.app.pruning.maxEnrich,
-  });
-
-  const urls = shortlist.map((p) => p.linkedinUrlRaw).filter((u): u is string => u !== null);
-  const profilesRaw = await deps.harvest.profiles(urls);
-
   // Apollo discovered this company with a real domain; register it as an alias so a
   // Harvest position carrying no domain resolves to the same id. Without this the
   // two providers split one employer into two entities, the entity lookup misses,
   // and every affiliation there loses its size estimate. See entity-bridge.
   const aliases = bridgeEntityAliases(deps.aliases, rosterNorm.entities);
 
-  const { people: deep } = await normalizeHarvestProfiles(profilesRaw, {
+  // `shallow` is whatever Apollo knew, merged under the deep records so that
+  // anyone Apollo saw and Harvest missed still appears (with a thin history).
+  let deepRaw: unknown[];
+  let shallow: Person[];
+  let skipped: number;
+
+  if (enrichment === 'whole_roster') {
+    deepRaw = await deps.harvest.companyEmployees(
+      opts.targetCompanyUrl!,
+      deps.app.pruning.smallCompanyMax,
+    );
+    shallow = rosterNorm.people;
+    skipped = 0;
+  } else {
+    const pruned = pruneRoster(rosterNorm.people, shallowTarget!, entity.id, {
+      seniorityFloor: deps.app.pruning.seniorityFloor as Seniority,
+      maxEnrich: deps.app.pruning.maxEnrich,
+    });
+    const urls = pruned.shortlist.map((p) => p.linkedinUrlRaw).filter((u): u is string => u !== null);
+    deepRaw = await deps.harvest.profiles(urls);
+    shallow = pruned.shortlist;
+    skipped = pruned.skipped;
+  }
+
+  const { people: deep } = await normalizeHarvestProfiles(deepRaw, {
     side: 'external',
     aliases,
     llm: deps.llm,
@@ -109,10 +180,18 @@ export async function lookup(
   });
 
   const entityMap = new Map<string, Entity>(rosterNorm.entities.map((e) => [e.id, e]));
-  const externals = estimateSizes(mergePeople([deep, shortlist]), entityMap, deps.now);
+  const externals = estimateSizes(mergePeople([deep, shallow]), entityMap, deps.now);
 
   const target = externals.find((p) => p.linkedinSlug === targetSlug);
-  if (!target) throw new Error(`target ${targetSlug} disappeared during normalisation`);
+  if (!target) {
+    // On the whole-roster path this is the first point at which the target's
+    // absence is knowable, and it means the same thing as the roster check
+    // above: not "no path", but "look at this".
+    throw new AuthExpiredError(
+      `${opts.targetUrl} was not found among the ${externals.length} people retrieved for ` +
+        `${opts.targetDomain}. Either they have left the company, or the fetch was incomplete.`,
+    );
+  }
 
   const internal = loadPeople(deps.db, 'internal');
 
@@ -163,5 +242,6 @@ export async function lookup(
     rendered: renderResult(result, names),
     skipped,
     rosterTruncated: rosterPages.truncated,
+    enrichment,
   };
 }

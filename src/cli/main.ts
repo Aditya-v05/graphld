@@ -12,6 +12,7 @@ import { loadPeople } from '../store/people.js';
 import { indexCompany, type IndexDeps } from '../pipeline/index-company.js';
 import { lookup } from '../pipeline/lookup.js';
 import { resolveCompanyFromProfile } from '../pipeline/resolve-company.js';
+import { resolveIndexTarget, resolveLookupTarget } from './resolve-targets.js';
 import { loadEvalCases, evaluateCase, renderEvalReport } from './eval.js';
 import { AuthExpiredError } from '../providers/errors.js';
 
@@ -39,7 +40,7 @@ const USAGE = `graphld
 
   graphld auth:check
   graphld index  --me <your linkedin profile url> [--domain <override>] [--company-url <override>]
-  graphld lookup --url <target linkedin profile url> [--domain <override>] [--limit N]
+  graphld lookup --url <target linkedin profile url> [--domain <override>] [--company-url <override>] [--limit N]
   graphld eval
   graphld help
 
@@ -151,37 +152,25 @@ async function main(): Promise<void> {
   };
 
   if (command === 'index') {
-    const domainOverride = arg('domain');
-    const companyUrlOverride = arg('company-url');
-
-    let domain: string;
-    let companyUrl: string;
-
-    if (domainOverride && companyUrlOverride) {
-      // Both supplied: skip resolution entirely, no --me needed.
-      domain = domainOverride;
-      companyUrl = companyUrlOverride;
-    } else {
-      const me = arg('me');
-      if (!me) {
-        console.error(
-          `missing --me <profile url> (or supply both --domain and --company-url)\n\n${USAGE}`,
-        );
-        process.exit(2);
-        return;
-      }
-      const resolved = await resolveCompanyFromProfile(deps, me);
-      console.log(
-        `resolved company: ${resolved.companyName} (${resolved.domain}) ` +
-          `[confidence: ${resolved.confidence}, matched by: ${resolved.matchedBy}]`,
+    let target;
+    try {
+      target = await resolveIndexTarget(
+        { me: arg('me'), domain: arg('domain'), companyUrl: arg('company-url') },
+        (profileUrl) => resolveCompanyFromProfile(deps, profileUrl),
       );
-      // Per-field overrides win even when resolution ran, so a known-correct
-      // value is never blocked by a fuzzy match on the other field.
-      domain = domainOverride ?? resolved.domain;
-      companyUrl = companyUrlOverride ?? resolved.companyUrl;
+    } catch (err) {
+      console.error(`${err instanceof Error ? err.message : String(err)}\n\n${USAGE}`);
+      process.exit(2);
+      return;
+    }
+    if (target.resolved) {
+      console.log(
+        `resolved company: ${target.resolved.companyName} (${target.resolved.domain}) ` +
+          `[confidence: ${target.resolved.confidence}, matched by: ${target.resolved.matchedBy}]`,
+      );
     }
 
-    const r = await indexCompany(deps, { domain, companyUrl, side: 'internal' });
+    const r = await indexCompany(deps, { domain: target.domain, companyUrl: target.companyUrl, side: 'internal' });
 
     console.log(`indexed ${r.indexed} people\n`);
     console.log('coverage:');
@@ -193,6 +182,16 @@ async function main(): Promise<void> {
     );
     if (r.coverage.apolloIncrementalPct < 5) {
       console.log('  -> under 5%: consider dropping Apollo from our-side indexing.');
+    }
+    console.log(
+      `  apollo roster: ${r.coverage.apolloRosterPages} page(s) fetched` +
+        (r.coverage.apolloRosterTotalPages !== null ? ` of ${r.coverage.apolloRosterTotalPages} reported` : ''),
+    );
+    if (r.coverage.apolloRosterTruncated) {
+      console.log(
+        '  -> truncated at apollo.max_roster_pages: this company has more people than were indexed. ' +
+          'Raise the limit in config/app.toml to cover it fully.',
+      );
     }
     if (r.unresolvedEntities.length > 0) {
       console.log(
@@ -208,25 +207,32 @@ async function main(): Promise<void> {
     const limitRaw = arg('limit');
     const targetUrl = required('url');
 
-    let targetDomain = arg('domain');
-    if (!targetDomain) {
-      const resolved = await resolveCompanyFromProfile(deps, targetUrl);
+    const target = await resolveLookupTarget(
+      targetUrl,
+      arg('domain'),
+      (profileUrl) => resolveCompanyFromProfile(deps, profileUrl),
+      arg('company-url'),
+    );
+    if (target.resolved) {
       console.log(
-        `resolved target company: ${resolved.companyName} (${resolved.domain}) ` +
-          `[confidence: ${resolved.confidence}, matched by: ${resolved.matchedBy}]`,
+        `resolved target company: ${target.resolved.companyName} (${target.resolved.domain}) ` +
+          `[confidence: ${target.resolved.confidence}, matched by: ${target.resolved.matchedBy}]`,
       );
-      targetDomain = resolved.domain;
     }
 
     const r = await lookup(
       { ...deps, cfg: loadScoringConfig(), app },
       {
         targetUrl,
-        targetDomain,
+        targetDomain: target.domain,
+        targetCompanyUrl: target.companyUrl,
         ...(limitRaw !== undefined ? { limit: Number(limitRaw) } : {}),
       },
     );
     console.log(r.rendered);
+    if (r.enrichment === 'whole_roster') {
+      console.log('\n(small company: took every employee with full history in one fetch.)');
+    }
     if (r.skipped > 0) {
       console.log(
         `\n(${r.skipped} eligible roster members were not enriched — raise pruning.max_enrich to widen.)`,

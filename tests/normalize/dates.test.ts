@@ -139,3 +139,51 @@ describe('parseEndpoint — HarvestAPI object shapes, confirmed from a live prob
     expect(parseEndpoint({})).toEqual({ kind: 'unknown' });
   });
 });
+
+describe('parseEndpoint — a month name in the structured object', () => {
+  it('reads the English month name HarvestAPI actually sends', () => {
+    // The exact live shape, from Mohan Sundar's Layerup position. Accepting only
+    // a numeric month discarded this, and because overlapMonths squeezes a
+    // year-only interval to its shortest span, a real 15-month shared stint was
+    // reported as a 1-month one.
+    expect(parseEndpoint({ month: 'May', year: 2022, text: 'May 2022' })).toEqual({
+      kind: 'known', at: { year: 2022, month: 5 },
+    });
+    expect(parseEndpoint({ month: 'Aug', year: 2023, text: 'Aug 2023' })).toEqual({
+      kind: 'known', at: { year: 2023, month: 8 },
+    });
+  });
+
+  it('accepts full names and mixed case', () => {
+    expect(parseEndpoint({ month: 'September', year: 2019 })).toEqual({
+      kind: 'known', at: { year: 2019, month: 9 },
+    });
+    expect(parseEndpoint({ month: 'jAnUaRy', year: 2019 })).toEqual({
+      kind: 'known', at: { year: 2019, month: 1 },
+    });
+  });
+
+  it('accepts a numeric string month', () => {
+    expect(parseEndpoint({ month: '05', year: 2022 })).toEqual({
+      kind: 'known', at: { year: 2022, month: 5 },
+    });
+    expect(parseEndpoint({ month: '12', year: 2022 })).toEqual({
+      kind: 'known', at: { year: 2022, month: 12 },
+    });
+  });
+
+  it('accepts a four-digit string year', () => {
+    expect(parseEndpoint({ month: 'Mar', year: '2021' })).toEqual({
+      kind: 'known', at: { year: 2021, month: 3 },
+    });
+  });
+
+  it('degrades an unusable month to year-only rather than inventing one', () => {
+    // Year-only is the honest answer here; a wrong month would be scored as if
+    // it were known, which is strictly worse than a penalised unknown.
+    expect(parseEndpoint({ month: 'Smarch', year: 2022 })).toEqual({ kind: 'known', at: { year: 2022 } });
+    expect(parseEndpoint({ month: 13, year: 2022 })).toEqual({ kind: 'known', at: { year: 2022 } });
+    expect(parseEndpoint({ month: 0, year: 2022 })).toEqual({ kind: 'known', at: { year: 2022 } });
+    expect(parseEndpoint({ month: null, year: 2022 })).toEqual({ kind: 'known', at: { year: 2022 } });
+  });
+});

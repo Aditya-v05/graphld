@@ -17,6 +17,32 @@ function validYear(y: number): boolean {
   return Number.isInteger(y) && y >= MIN_YEAR && y <= MAX_YEAR;
 }
 
+/**
+ * A provider month field, which is not always a number. HarvestAPI sends the
+ * English month *name* in the structured date object — `{ month: 'May', year:
+ * 2022, text: 'May 2022' }` — and only accepting `typeof === 'number'` silently
+ * discarded it.
+ *
+ * The cost of that was far worse than lost precision. `overlapMonths`
+ * deliberately resolves a year-only interval to its shortest possible span (a
+ * December start, a January end) so ambiguity can never inflate an overlap. A
+ * dropped month therefore turned a real May 2022 - Aug 2023 shared stint into a
+ * 1-month one, and dragged in two year-only confidence penalties on top.
+ *
+ * Numeric strings ('5', '05') are accepted for the same reason: same defect
+ * class, and `fromParts` range-checks the result anyway, so anything
+ * unrecognised degrades to year-only rather than becoming a wrong month.
+ */
+function monthValue(raw: unknown): number | null {
+  if (typeof raw === 'number') return raw;
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase();
+  if (s === '') return null;
+  const named = MONTHS[s];
+  if (named !== undefined) return named;
+  return /^\d{1,2}$/.test(s) ? Number(s) : null;
+}
+
 function fromParts(year: number, month?: number | null): Endpoint {
   if (!validYear(year)) return unknownEndpoint;
   if (month !== null && month !== undefined && Number.isInteger(month) && month >= 1 && month <= 12) {
@@ -35,10 +61,18 @@ export function parseEndpoint(raw: unknown): Endpoint {
 
   if (typeof raw === 'object') {
     const o = raw as Record<string, unknown>;
-    const y = typeof o['year'] === 'number' ? o['year'] : undefined;
+    // `year` gets the same string tolerance as `month`: a provider that sends
+    // one as a string tends to send both that way, and `fromParts` validates
+    // the plausibility window regardless.
+    const yRaw = o['year'];
+    const y =
+      typeof yRaw === 'number'
+        ? yRaw
+        : typeof yRaw === 'string' && /^\d{4}$/.test(yRaw.trim())
+          ? Number(yRaw.trim())
+          : undefined;
     if (y !== undefined) {
-      const m = typeof o['month'] === 'number' ? o['month'] : null;
-      return fromParts(y, m);
+      return fromParts(y, monthValue(o['month']));
     }
     // HarvestAPI expresses an ongoing role as `endDate: { text: 'Present' }` —
     // an object carrying no year at all. Returning unknown here would mean no

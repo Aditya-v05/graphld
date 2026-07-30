@@ -100,9 +100,28 @@ moreProfiles, interests, originalQuery`
 ### The date shape, which is the important one
 
 ```json
-"startDate": { "year": 2000, "text": "2000" }
+"startDate": { "month": "May", "year": 2022, "text": "May 2022" }
+"endDate":   { "month": "Aug", "year": 2023, "text": "Aug 2023" }
 "endDate":   { "text": "Present" }
+"startDate": { "year": 2000, "text": "2000" }
 ```
+
+**`month` is the English month *name*, not a number.** The first profile probed
+happened to carry year-only dates, so this field was never observed and
+`parseEndpoint` accepted only `typeof month === 'number'` — silently discarding
+every month in the corpus.
+
+The damage was much worse than lost precision, because `overlapMonths`
+deliberately resolves a year-only interval to its *shortest* possible span (a
+December start, a January end) so ambiguity can never inflate an overlap. Two
+year-only endpoints therefore collapse a full year to one month. Measured on the
+real pair: Mohan Sundar's `May 2022 – Aug 2023` at Layerup became `2022 – 2023`,
+which overlapped Arnav Bathla's tenure by **1 month instead of 15**, and picked
+up two year-only confidence penalties on top. The path scored **0.28**; with the
+month parsed it scores **0.92**.
+
+The lesson is the recurring one in this file: a shape confirmed from one probe
+is confirmed only for the fields that probe happened to populate.
 
 An ongoing role is an object **with no `year` at all**, carrying only
 `text: "Present"`. `parseEndpoint` originally returned `unknown` for a year-less
@@ -127,8 +146,55 @@ public profile. Treat them as genuine bonuses, never as pillars.
 | `{ text: 'Present' }` → current endpoint | `src/normalize/dates.ts` | done |
 | Load `.env` at CLI startup | `src/cli/main.ts` | done |
 | Top-level TOML keys before tables | `config/app.toml` | done |
-| Skip `status`/`error` failure items | `src/normalize/harvest.ts` | pending |
-| Profile location from `location.parsed` | `src/normalize/harvest.ts` | pending |
+| Skip `status`/`error` failure items | `src/normalize/harvest.ts` | done |
+| Named month in the structured date object | `src/normalize/dates.ts` | done |
+| Whole-roster enrichment under `small_company_max` | `src/pipeline/lookup.ts` | done |
+| Profile location from `location.parsed` | n/a | moot — the location factor was dropped from scoring |
 | Prefer `companyUniversalName` / `companyId` for entity identity | `src/normalize/harvest.ts` | pending |
-| Paginate the Apollo roster | `src/pipeline/index-company.ts` | pending |
-| Derive domain and company url from a profile | new resolver | pending |
+| Paginate the Apollo roster | `src/providers/apollo.ts`, `src/pipeline/index-company.ts`, `src/pipeline/lookup.ts` | done |
+| Derive domain and company url from a profile | `src/pipeline/resolve-company.ts` | done |
+
+---
+
+## HarvestAPI `linkedin-company-employees` (Apify actor)
+
+Input: `{ companies: [companyUrlOrDomain], maxItems }`.
+
+**It returns full profiles, not roster stubs.** Each item carries the complete
+`experience[]` and `education[]` history, identical in shape to the
+profile-scraper output above. Measured live: Arnav Bathla 9 positions / 3
+education, Jamsheed Mistri 14 / 2, Sean Dalton 43 / 3 — every one of 20 Huntd and
+10 Layerup employees came back complete.
+
+That makes the separate per-profile enrichment tier redundant below some
+headcount: one actor run supplies discovery *and* history. `chooseEnrichment` in
+`src/pipeline/lookup.ts` gates on `pruning.small_company_max`.
+
+**Coverage against Apollo, same companies, same day:**
+
+| Company | Apollo | HarvestAPI |
+|---|---|---|
+| Huntd | 1 | 20 |
+| Layerup | 5 | 10 |
+
+Apollo's roster is therefore not a reliable basis for the target-presence check
+at this size — it did not contain the target in the Huntd case at all. Hence the
+check runs after the merge on the whole-roster path.
+
+**Partial dates are normal here.** Of 10 Layerup employees, 6 had positions with
+`startDate: undefined` and `endDate: undefined`. This is the untimed case the
+interval model handles explicitly: no known start and no known end means
+`months = 0` and `gap = null`, never an assumed window.
+
+### Company slug resolution
+
+`company/itshuntd` — guessed from the product name — produced a **failed actor
+run**. `company/huntd`, taken from the slug on an employee's own profile,
+returned 20 employees. And Apollo's company-name search for "Huntd" returned
+**"Huntd Recruit"** (huntdrecruit.au, an Australian recruiting firm) — the wrong
+company entirely. Huntd's real domain is `gethuntd.com`, which neither the name
+search nor the profile slug produced.
+
+Three independent confirmations that a company slug must be taken from a profile
+that actually links to it, never guessed from a name, and that a name-only Apollo
+match has to be surfaced as low confidence rather than trusted.

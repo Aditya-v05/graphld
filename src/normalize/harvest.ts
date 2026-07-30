@@ -328,7 +328,12 @@ function buildAffiliations(
       affiliations.push({
         entityId: childId,
         entityKind: roleFacts.narrower.kind,
-        entityNameRaw: roleFacts.narrower.label,
+        // Qualified with the parent company, because this string is what the
+        // evidence line renders. A bare label produced "Both at Founding Team",
+        // which names no company at all; "Both at Layerup Founding Team" is the
+        // fact the reader needs. Identity still comes from `childId`, so this is
+        // display only.
+        entityNameRaw: `${companyName} ${roleFacts.narrower.label}`,
         roleRaw: roleFacts.narrower.label,
         function: roleFacts.function,
         seniority: roleFacts.seniority,

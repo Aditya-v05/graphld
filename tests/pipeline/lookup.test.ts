@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { lookup, type LookupDeps } from '../../src/pipeline/lookup.js';
+import { lookup, chooseEnrichment, type LookupDeps } from '../../src/pipeline/lookup.js';
 import { openDb } from '../../src/store/db.js';
 import { savePeople } from '../../src/store/people.js';
 import { countPredictions } from '../../src/store/predictions.js';
@@ -24,7 +24,7 @@ const app: AppConfig = {
   azure: { endpoint: 'https://x/', deployment: 'd', apiVersion: 'v' },
   ttlDays: 30,
   displayFloor: 0.15,
-  pruning: { seniorityFloor: 'director', maxEnrich: 10 },
+  pruning: { seniorityFloor: 'director', maxEnrich: 10, smallCompanyMax: 120 },
   pacing: { minDelayMs: 0, jitterMs: 0 },
   apollo: { maxRosterPages: 20 },
 };
@@ -228,7 +228,7 @@ describe('lookup — cost control', () => {
 
   it('reports how many eligible roster members the cap left unenriched', async () => {
     const { deps } = makeDeps();
-    const tight = { ...deps, app: { ...app, pruning: { seniorityFloor: 'director' as const, maxEnrich: 1 } } };
+    const tight = { ...deps, app: { ...app, pruning: { seniorityFloor: 'director' as const, maxEnrich: 1, smallCompanyMax: 120 } } };
     const r = await lookup(tight, opts);
     // 1 slot total is the target itself; Priya is eligible but not enriched.
     expect(r.skipped).toBeGreaterThan(0);
@@ -282,5 +282,140 @@ describe('lookup — target-roster pagination', () => {
     const { deps } = makeDeps();
     const r = await lookup(deps, opts);
     expect(r.rosterTruncated).toBe(false);
+  });
+});
+
+describe('chooseEnrichment', () => {
+  const base = { companyUrl: 'https://www.linkedin.com/company/tiny', smallCompanyMax: 120 };
+
+  it('takes the whole roster for a company at or under the threshold', () => {
+    expect(chooseEnrichment({ ...base, headcount: 20, rosterSize: 1 })).toBe('whole_roster');
+    expect(chooseEnrichment({ ...base, headcount: 120, rosterSize: 1 })).toBe('whole_roster');
+  });
+
+  it('falls back to the shortlist once a company is too large to fetch whole', () => {
+    expect(chooseEnrichment({ ...base, headcount: 121, rosterSize: 1 })).toBe('shortlist');
+    expect(chooseEnrichment({ ...base, headcount: 5000, rosterSize: 1 })).toBe('shortlist');
+  });
+
+  it('requires a company page url, because that is how the actor is addressed', () => {
+    // Small, but unaddressable: the shortlist path is the only one available.
+    expect(chooseEnrichment({ ...base, companyUrl: null, headcount: 20, rosterSize: 1 })).toBe('shortlist');
+  });
+
+  it('falls back to the roster size when Apollo reports no headcount', () => {
+    expect(chooseEnrichment({ ...base, headcount: null, rosterSize: 12 })).toBe('whole_roster');
+    expect(chooseEnrichment({ ...base, headcount: null, rosterSize: 400 })).toBe('shortlist');
+  });
+});
+
+/**
+ * A 20-person company of which Apollo knows exactly one person, and not the
+ * target. This is not a contrived case: it is Huntd, measured live — Apollo
+ * returned 1 employee against HarvestAPI's 20.
+ */
+const TINY_ROSTER_RAW = {
+  people: [
+    {
+      id: 'b',
+      name: 'Priya Nair',
+      title: 'VP Marketing',
+      linkedin_url: 'https://www.linkedin.com/in/priya-nair-8/',
+      organization_name: 'Acme Corp',
+      departments: ['marketing'],
+      seniority: 'vp',
+      account: { name: 'Acme Corp', domain: 'acme.com', estimated_num_employees: 20 },
+    },
+  ],
+};
+
+function makeTinyDeps(employees: unknown[] = ACME_PROFILES): {
+  deps: LookupDeps;
+  employeeCalls: Array<[string, number]>;
+  profileCalls: string[][];
+} {
+  const cache = new DiskCache(join(root, 'cache'));
+  const employeeCalls: Array<[string, number]> = [];
+  const profileCalls: string[][] = [];
+
+  const apollo = {
+    async searchAllPages() {
+      return { responses: [TINY_ROSTER_RAW], totalPages: 1, pagesFetched: 1, truncated: false };
+    },
+  } as unknown as LookupDeps['apollo'];
+
+  const harvest = {
+    async companyEmployees(url: string, max: number) {
+      employeeCalls.push([url, max]);
+      return employees;
+    },
+    async profiles(urls: string[]) {
+      profileCalls.push(urls);
+      return ACME_PROFILES;
+    },
+  } as unknown as LookupDeps['harvest'];
+
+  const llm = new LlmClient({ deployment: 'd', cache, chat: async () => JSON.stringify({ results: [] }) });
+
+  return {
+    deps: {
+      apollo, harvest, llm, db,
+      aliases: { stripe: 'company:stripe' },
+      now: NOW,
+      fetchedAt: FETCHED,
+      maxRosterPages: 20,
+      cfg,
+      app,
+    },
+    employeeCalls,
+    profileCalls,
+  };
+}
+
+const tinyOpts = {
+  targetUrl: 'https://www.linkedin.com/in/sarah-chen-3/',
+  targetDomain: 'acme.com',
+  targetCompanyUrl: 'https://www.linkedin.com/company/acme',
+};
+
+describe('lookup — the whole-roster path for small companies', () => {
+  it('fetches every employee once instead of scraping a shortlist', async () => {
+    const { deps, employeeCalls, profileCalls } = makeTinyDeps();
+    const r = await lookup(deps, tinyOpts);
+    expect(r.enrichment).toBe('whole_roster');
+    expect(employeeCalls).toEqual([['https://www.linkedin.com/company/acme', 120]]);
+    // The point of the path: one actor run, not two.
+    expect(profileCalls).toEqual([]);
+  });
+
+  it('finds a target Apollo never returned', async () => {
+    // The behaviour this path exists for. Apollo's roster has only Priya, so the
+    // shortlist path would have rejected this target outright; the whole-roster
+    // fetch supplies them, and the presence check runs after the merge.
+    const { deps } = makeTinyDeps();
+    const r = await lookup(deps, tinyOpts);
+    expect(r.target.linkedinSlug).toBe('sarah-chen-3');
+    expect(r.result.shown.length).toBeGreaterThan(0);
+  });
+
+  it('reports nothing as skipped, because nothing was pruned', async () => {
+    const { deps } = makeTinyDeps();
+    const r = await lookup(deps, tinyOpts);
+    expect(r.skipped).toBe(0);
+  });
+
+  it('still refuses to call an absent target "no path"', async () => {
+    // Present in neither source. This must escalate, not return an empty result:
+    // an empty result reads as "nobody can help", which is a different claim.
+    const { deps } = makeTinyDeps([ACME_PROFILES[1]]);
+    await expect(lookup(deps, tinyOpts)).rejects.toThrow(/was not found among/);
+  });
+
+  it('keeps the shortlist path for a company over the threshold', async () => {
+    // Same company url supplied, but Acme reports 310 employees.
+    const { deps, profileCalls } = makeDeps();
+    const r = await lookup(deps, { ...opts, targetCompanyUrl: 'https://www.linkedin.com/company/acme' });
+    expect(r.enrichment).toBe('shortlist');
+    expect(profileCalls.length).toBe(1);
   });
 });
