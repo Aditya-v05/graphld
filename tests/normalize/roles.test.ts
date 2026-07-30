@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   ruleInferRole,
   inferRoles,
+  ROLE_BATCH,
   drainUnclassifiedTails,
   FOUNDING_TEAM_SIZE_HINT,
   INTERNSHIP_SIZE_HINT,
@@ -236,6 +237,33 @@ describe('inferRoles', () => {
   let root: string;
   beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'graphld-roles-')); });
   afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+  it('sends every batch concurrently rather than one after the next', async () => {
+    // A liveness property, and the whole point of batching: a 120-person roster
+    // carries hundreds of role strings, so sequential round trips dominate the
+    // wall clock. Asserting the count alone would pass against sequential code.
+    let inFlight = 0;
+    let peak = 0;
+    const llm = new LlmClient({
+      deployment: 'd', cache: new DiskCache(root),
+      chat: async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((r) => setTimeout(r, 5));
+        inFlight -= 1;
+        return '{"results":[]}';
+      },
+    });
+
+    // Unclassifiable by rules, so every one becomes a gap the model must see.
+    const items = Array.from({ length: ROLE_BATCH * 3 }, (_, i) => ({
+      roleRaw: `Zonal Coordinator ${i}`,
+      entityNameRaw: `Acme ${i}`,
+    }));
+    await inferRoles(items, llm);
+
+    expect(peak).toBe(3);
+  });
 
   it('does not call the model when rules classify everything', async () => {
     let n = 0;

@@ -376,23 +376,40 @@ export async function inferRoles(
   out.forEach((f, i) => { if (!f.function || !f.seniority) gaps.push(i); });
   if (gaps.length === 0) return out;
 
+  // Batches are independent, so they go out together rather than one after the
+  // next. This is pure latency: a 120-person roster carries ~350 role strings,
+  // which is a dozen-plus sequential round trips, each several seconds. The
+  // deployment allows 1,000 requests/min, so a dozen concurrent calls is well
+  // inside budget. Results are applied in batch order afterwards, so the merge
+  // stays deterministic regardless of which response lands first.
+  const batches: number[][] = [];
   for (let start = 0; start < gaps.length; start += ROLE_BATCH) {
-    const batch = gaps.slice(start, start + ROLE_BATCH);
-    const user = batch
-      .map((gi, local) => {
-        const it = items[gi]!;
-        const desc = it.description ? ` | context: ${it.description.slice(0, 200)}` : '';
-        return `${local}. role: ${it.roleRaw} | entity: ${it.entityNameRaw}${desc}`;
-      })
-      .join('\n');
+    batches.push(gaps.slice(start, start + ROLE_BATCH));
+  }
 
-    const parsed = await llm.structured({
-      system: SYSTEM,
-      user,
-      schemaName: 'RoleFactsBatch',
-      schema: JSON_SCHEMA,
-      validate: (v) => ResultSchema.parse(v),
-    });
+  const responses = await Promise.all(
+    batches.map((batch) => {
+      const user = batch
+        .map((gi, local) => {
+          const it = items[gi]!;
+          const desc = it.description ? ` | context: ${it.description.slice(0, 200)}` : '';
+          return `${local}. role: ${it.roleRaw} | entity: ${it.entityNameRaw}${desc}`;
+        })
+        .join('\n');
+
+      return llm.structured({
+        system: SYSTEM,
+        user,
+        schemaName: 'RoleFactsBatch',
+        schema: JSON_SCHEMA,
+        validate: (v) => ResultSchema.parse(v),
+      });
+    }),
+  );
+
+  for (let b = 0; b < batches.length; b += 1) {
+    const batch = batches[b]!;
+    const parsed = responses[b]!;
 
     for (const r of parsed.results) {
       const gi = batch[r.index];
