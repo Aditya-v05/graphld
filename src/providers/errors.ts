@@ -31,24 +31,39 @@ export class ShapeError extends Error {
 const HTML_START = /^\s*(<!doctype|<html)/i;
 
 /**
- * Document-level markup: tokens that appear only in a whole HTML page, never
- * in an ordinary business-data fragment. No legitimate provider field
- * contains `<!doctype html>` or a bare `<html>`/`<head>`/`<body>` tag —
+ * Document-level markup: an actual opening tag — `<html>`, `<html lang="en">`,
+ * `<!doctype html>`, `<head>`, `<body class="x">` — never a bare token
+ * embedded in an ordinary business-data fragment. No legitimate provider
+ * field contains a real `<!doctype html>` or `<html>`/`<head>`/`<body>` tag;
  * those mean an entire page was embedded, which only a gateway does. If any
- * JSON leaf in the body carries one of these, treat the whole payload as
- * page-carrying and trust a weak marker anywhere in the raw body — see
+ * JSON leaf in the body carries a real tag like this, treat the whole payload
+ * as page-carrying and trust a weak marker anywhere in the raw body — see
  * `weakMarkerApplies` for why this must not be scoped to a single leaf.
+ *
+ * Requires `[\s>]` after the token rather than a bare `\b` word boundary:
+ * `\b` also matches before `-` and `.`, so it fired on non-tag substrings like
+ * a filename fragment `<html-bg.png)` in a CSS `url(...)` value — and because
+ * a document-tier hit now opens whole-body scanning, that false match had a
+ * whole-payload blast radius, not just a single leaf. A real tag is always
+ * followed by whitespace or `>`; nothing else is.
  */
-const DOCUMENT_MARKUP = /<(!doctype|html|head|body)\b/i;
+const DOCUMENT_MARKUP = /<(!doctype|html|head|body)[\s>]/i;
 
 /**
- * Fragment-level markup: tokens that can plausibly occur inside ordinary
- * prose (a job posting mentioning `<script>`, a bio quoting a page's
- * `<title>`), so on their own they are not evidence that a whole page is
- * embedded. These only count as a challenge signal when they co-occur with a
- * weak marker in the *same* JSON leaf — see `weakMarkerApplies`.
+ * Fragment-level markup: an actual opening tag for a token that can also
+ * plausibly occur inside ordinary prose (a job posting mentioning `<script>`,
+ * a bio quoting a page's `<title>`), so on its own it is not evidence that a
+ * whole page is embedded. These only count as a challenge signal when they
+ * co-occur with a weak marker in the *same* JSON leaf — see
+ * `weakMarkerApplies`.
+ *
+ * Same `[\s>]` tag-boundary requirement as `DOCUMENT_MARKUP`, for the same
+ * reason: a bare `\b` matches before `-` and `.` too, so `<script-loader>` or
+ * `<title.old>` would otherwise count as markup when they are just text. The
+ * blast radius is smaller here (same-leaf only), but there is no reason for
+ * the two tiers to disagree on what counts as a tag.
  */
-const FRAGMENT_MARKUP = /<(script|title)\b/i;
+const FRAGMENT_MARKUP = /<(script|title)[\s>]/i;
 
 /**
  * Markers split by ambiguity, because the discriminator is not whether the body
@@ -208,6 +223,14 @@ function weakMarkerApplies(body: string): boolean {
  *      `RangeError` at ~9,000 levels of nesting, well past what `JSON.parse`
  *      itself tolerates — turning a shape question into an unhandled
  *      exception instead of any of this function's three return values.
+ *   5. `DOCUMENT_MARKUP`/`FRAGMENT_MARKUP` used a bare `\b` word boundary,
+ *      which also matches before `-` and `.`, so a filename fragment like
+ *      `<html-bg.png)` in a CSS `url(...)` value counted as a real tag. Once
+ *      #4 made a document-tier hit open whole-body scanning, that imprecision
+ *      stopped being a same-leaf curiosity and became a whole-payload false
+ *      positive: one coincidental `<html-` anywhere in a multi-megabyte roster
+ *      could abort a healthy run. Fixed by requiring `[\s>]` after the token —
+ *      a real tag is always followed by whitespace or `>`.
  * None of these were wrong on inspection; they were wrong once traced against
  * a concrete adversarial input, or (for #4's crash) an adversarial shape rather
  * than an adversarial value.
@@ -227,6 +250,8 @@ function weakMarkerApplies(body: string): boolean {
  *     must classify `ok`
  *   - a payload nested tens of thousands of levels deep must return a
  *     classification, never throw
+ *   - a non-tag substring that merely starts with a document- or fragment-tier
+ *     token (a filename, an attribute value) must never count as markup
  */
 export function classifyResponse(opts: {
   status: number;

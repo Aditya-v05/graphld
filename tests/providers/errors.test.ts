@@ -167,6 +167,39 @@ describe('classifyResponse', () => {
     }).not.toThrow();
     expect(result).toBe('ok');
   });
+
+  it('does not classify a filename fragment starting with "html-" as document-level markup', () => {
+    // The reviewer's reproduction: a bare \b word boundary matches before '-'
+    // and '.', so "<html-bg.png" inside a CSS url(...) value used to satisfy
+    // DOCUMENT_MARKUP and — since a document-tier hit opens whole-body
+    // scanning — dragged in an unrelated weak marker elsewhere in the body.
+    const body = JSON.stringify({
+      snippet: 'style="background:url(<html-bg.png)"',
+      note: 'attention required for next steps',
+    });
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('ok');
+  });
+
+  it('still classifies a real <html> tag with attributes as document-level markup', () => {
+    // Pins that the [\s>] tightening still recognizes an ordinary, realistic
+    // tag so the fix cannot later be over-applied into missing real markup.
+    const body = JSON.stringify({
+      a: '<html lang="en"><head></head></html>',
+      b: 'just a moment',
+    });
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('auth');
+  });
+
+  it('does not classify a "<script-" or "<title." prefix as fragment-level markup', () => {
+    // The same \b-vs-tag-boundary bug, applied to FRAGMENT_MARKUP for
+    // consistency between the two tiers even though its blast radius is
+    // smaller (same-leaf only). Neither string here is a real tag.
+    const bodyScript = JSON.stringify({ a: '<script-loader>x', b: 'just a moment' });
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body: bodyScript })).toBe('ok');
+
+    const bodyTitle = JSON.stringify({ a: 'see <title.old> for reference and just a moment please' });
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body: bodyTitle })).toBe('ok');
+  });
 });
 
 describe('assertNotEmpty', () => {
