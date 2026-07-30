@@ -441,7 +441,7 @@ profiles — real bonuses, not pillars. Build in this order.
 **Employment** — roughly 80% of all paths. Each position yields a `company` affiliation,
 and where the role string or location permits, an additional narrower affiliation:
 
-- `company_unit` when a department, team, or office is identifiable
+- `company_unit` when a department or team is identifiable
 - `company_cohort` when the role string names a dated or structurally tiny group
 
 **Education** — each entry yields a `school` affiliation plus, where degree and field are
@@ -584,7 +584,6 @@ cohort ends up scoring near a small-company overlap without any special case for
 | size | ≤10 → 2.4 · 11–40 → 2.0 · 41–150 → 1.5 · 151–500 → 1.0 · 501–2k → 0.7 · >2k → 0.45 · **unknown → 0.85** |
 | duration (months) | <3 → 0.4 · 3–8 → 0.75 · 9–18 → 1.0 · 19–36 → 1.25 · >36 → 1.4 |
 | function | same → 1.4 · adjacent → 1.1 · distant → 0.75 · unknown → 0.9 |
-| location | same city → 1.35 · same country → 0.9 · different → 0.6 · unknown → 0.95 |
 | seniority | likely mgr↔report → 1.5 · same tier → 1.25 · 1 tier apart → 1.1 · 3+ apart and no unit match → 0.5 |
 | recency (years since end) | 0–3 → 1.0 · 4–7 → 0.9 · 8–12 → 0.75 · >12 → 0.6 |
 
@@ -596,7 +595,11 @@ narrowest entity extraction found.
 **Unresolvable ≠ huge.** `unknown → 0.85`, not `0.45`. Unresolvable size is *uncertainty*,
 not hugeness, and conflating the two throws away real paths.
 
-**Location is first-class.** At large employers, same-office is most of the signal.
+**There is no location factor.** Co-location was considered and dropped. Remote work
+makes office proximity a weak proxy for who knows whom; LinkedIn's profile location is
+a person's current residence rather than where they sat during a past job; and a live
+probe confirmed `experience[].location` arrives null, so the factor would rarely have
+fired on real data even if the reasoning held. Geography is not scored anywhere.
 
 **Recency** discounts contactability decay, not bond decay.
 

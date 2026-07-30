@@ -37,7 +37,6 @@ const entityEdge: Edge = {
     entityKind: 'company',
     sizeEst: 45,
     sizeBasis: 'title_cohort',
-    city: 'SF',
     months: 26,
     gapMonths: 0,
     intervalConfidence: 1,

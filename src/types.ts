@@ -177,7 +177,6 @@ export type EdgeEvidence =
       entityKind: EntityKind;
       sizeEst: number | null;
       sizeBasis: SizeBasis | null;
-      city: string | null;
       /** Months of intersection; 0 for a sequential (non-overlapping) pair. */
       months: number;
       /** Months of separation; 0 when the affiliations overlap. */

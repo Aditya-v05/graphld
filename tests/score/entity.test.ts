@@ -112,7 +112,6 @@ describe('scoreEntity — orderings the design argues for', () => {
       bucketFactor(24, cfg.entity.duration.buckets, cfg.entity.duration.above) *
       1.0 * // gap: zero (simultaneous)
       cfg.entity.function.unknown *
-      cfg.entity.location.unknown *
       1.0 * // seniority: neutral, both unknown
       bucketFactor(1, cfg.entity.recency.buckets, cfg.entity.recency.above) *
       1; // interval confidence

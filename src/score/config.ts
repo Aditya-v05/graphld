@@ -63,14 +63,6 @@ const RawConfigSchema = z.object({
           unknown: z.number().positive(),
         })
         .strict(),
-      location: z
-        .object({
-          same_city: z.number().positive(),
-          same_country: z.number().positive(),
-          different: z.number().positive(),
-          unknown: z.number().positive(),
-        })
-        .strict(),
       seniority: z
         .object({
           mgr_report: z.number().positive(),
@@ -162,7 +154,6 @@ export interface ScoringConfig {
     size: BucketedFactor & { unknown: number };
     duration: BucketedFactor;
     function: { same: number; adjacent: number; distant: number; unknown: number };
-    location: { sameCity: number; sameCountry: number; different: number; unknown: number };
     seniority: {
       mgrReport: number;
       sameTier: number;
@@ -224,12 +215,6 @@ export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
       size: { ...raw.entity.size },
       duration: { ...raw.entity.duration },
       function: raw.entity.function,
-      location: {
-        sameCity: raw.entity.location.same_city,
-        sameCountry: raw.entity.location.same_country,
-        different: raw.entity.location.different,
-        unknown: raw.entity.location.unknown,
-      },
       seniority: {
         mgrReport: raw.entity.seniority.mgr_report,
         sameTier: raw.entity.seniority.same_tier,

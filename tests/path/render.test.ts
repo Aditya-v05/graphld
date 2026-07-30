@@ -18,11 +18,10 @@ describe('formatMonths', () => {
 });
 
 describe('summarizeEvidence — entity variant', () => {
-  it('shows raw roles, size, city, and the date range with month count for a real overlap', () => {
+  it('shows raw roles, size, and the date range with month count for a real overlap', () => {
     const line = summarizeEvidence(entityEvidence());
     expect(line).toContain('Acme Corp');
     expect(line).toContain('~45 people');
-    expect(line).toContain('SF');
     expect(line).toContain('2018');
     expect(line).toContain('2020');
     expect(line).toContain('26 months');

@@ -75,12 +75,6 @@ adjacent = 1.1
 distant  = 0.75
 unknown  = 0.9
 
-[entity.location]
-same_city    = 1.35
-same_country = 0.9
-different    = 0.6
-unknown      = 0.95
-
 [entity.seniority]
 # `mgr_report` is the shape a real manager/report pair has: one tier apart
 # in the same function. `two_tiers_apart` is not in the design table; it is

@@ -38,7 +38,7 @@ function summarizeEntityEvidence(e: Extract<EdgeEvidence, { kind: 'entity' }>): 
     e.sizeEst !== null
       ? `~${e.sizeEst} people${e.sizeBasis ? ` (${e.sizeBasis})` : ''}`
       : 'size unknown';
-  parts.push(e.city ? `${sizePart}, ${e.city}` : sizePart);
+  parts.push(sizePart);
 
   const untimed = e.fromYear === null && e.toYear === null;
   if (untimed) {

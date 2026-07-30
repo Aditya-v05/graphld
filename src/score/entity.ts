@@ -12,20 +12,6 @@ import { bucketFactor, functionRelation, gapFactor } from './config.js';
  */
 const NEUTRAL = 1.0;
 
-function evidenceLocation(a: Location_ | null, b: Location_ | null): 'sameCity' | 'sameCountry' | 'different' | 'unknown' {
-  if (a === null || b === null) return 'unknown';
-  if (a.city !== null && b.city !== null && a.city === b.city) return 'sameCity';
-  if (a.country !== null && b.country !== null) return a.country === b.country ? 'sameCountry' : 'different';
-  return 'unknown';
-}
-
-function evidenceCity(a: Location_ | null, b: Location_ | null): string | null {
-  const cityA = a?.city ?? null;
-  const cityB = b?.city ?? null;
-  if (cityA !== null && cityA === cityB) return cityA;
-  return cityA ?? cityB;
-}
-
 /**
  * Seniority factor for the entity-overlap scorer (design §7.1). `mgrReport`
  * fires when the two sides are exactly one tier apart *and* share the same
@@ -56,8 +42,14 @@ function entitySeniorityFactor(c: EntityCandidate, cfg: ScoringConfig): number {
 
 /**
  * Scores one entity-overlap candidate (design §7.1):
- * `p = clamp(base × f_size × f_duration × f_gap × f_function × f_location
- *            × f_seniority × f_recency × interval_confidence)`.
+ * `p = clamp(base × f_size × f_duration × f_gap × f_function × f_seniority
+ *            × f_recency × interval_confidence)`.
+ *
+ * There is deliberately no location factor. Co-location was considered and
+ * dropped: remote work makes office proximity a weak proxy, LinkedIn's profile
+ * location is current residence rather than where someone sat during a past job,
+ * and a live probe showed `experience[].location` arriving null, so the factor
+ * would rarely have fired on real data even if it were sound.
  *
  * Throws for an `artifact` candidate — artifacts are proof, not inference,
  * and score by override via `scoreArtifact` instead; reaching this function
@@ -83,9 +75,6 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
   const funcRel = functionRelation(c.from.function?.value ?? null, c.to.function?.value ?? null, cfg);
   const fn = cfg.entity.function[funcRel];
 
-  const locRel = evidenceLocation(c.from.location, c.to.location);
-  const location = cfg.entity.location[locRel];
-
   const seniority = entitySeniorityFactor(c, cfg);
 
   const recency =
@@ -95,7 +84,7 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
 
   const intervalConfidence = c.overlap.confidence;
 
-  const raw = base * size * duration * gap * fn * location * seniority * recency * intervalConfidence;
+  const raw = base * size * duration * gap * fn * seniority * recency * intervalConfidence;
   const probability = Math.min(cfg.edgeClamp, raw);
 
   return {
@@ -103,7 +92,7 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
     fromPersonId: c.fromPersonId,
     toPersonId: c.toPersonId,
     probability,
-    factors: { base, size, duration, gap, function: fn, location, seniority, recency, intervalConfidence },
+    factors: { base, size, duration, gap, function: fn, seniority, recency, intervalConfidence },
     evidence: {
       kind: 'entity',
       entityId: c.entityId,
@@ -111,7 +100,6 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
       entityKind: kind,
       sizeEst: c.sizeEst,
       sizeBasis: c.from.sizeBasis ?? c.to.sizeBasis,
-      city: evidenceCity(c.from.location, c.to.location),
       months: c.overlap.months,
       gapMonths: c.gapMonths ?? 0,
       intervalConfidence,

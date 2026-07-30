@@ -64,7 +64,6 @@ export function entityEvidence(overrides: Partial<EntityEvidence> = {}): EntityE
     entityKind: 'company',
     sizeEst: 45,
     sizeBasis: 'provider',
-    city: 'SF',
     months: 26,
     gapMonths: 0,
     intervalConfidence: 1,
