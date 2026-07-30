@@ -612,6 +612,7 @@ overlap only means anything at a small entity:
 | 13–36 | 0.40 | 0.22 | 0.05 |
 | 37–84 | 0.25 | 0.12 | 0.03 |
 | > 84 | 0.15 | 0.06 | 0.02 |
+| **unknown (untimed)** | **0.20** | **0.08** | **0.02** |
 
 At a 30-person startup a one-year gap retains 55% of the edge — they know *of* each other
 and the introduction lands. At a 40,000-person consultancy the same gap retains 8%, which
@@ -619,6 +620,22 @@ the display floor then removes. The old "no year overlap → 0.15" education nea
 subsumed by this table: it falls out of large cohort size rather than being a separate rule.
 
 This roughly doubles edge count on small-entity overlaps, which is the point.
+
+**The untimed row is where undated affiliations go, and it is load-bearest for correctness.**
+An affiliation with no known start and no known end carries no evidence of temporal
+co-presence whatsoever. It must never be resolved into a concrete window — doing so
+manufactures a shared-employment overlap that never happened and puts a fabricated path at
+rank 1, which is the single worst failure this system can produce.
+
+So the rule is: **an untimed affiliation yields `months = 0` and `gap = unknown`**, and this
+row decides its worth. That is also exactly the right home for "both alumni of the same tiny
+company, any era" — two people who were each at a 12-person startup at some unknown time
+retain 20% of the edge, while two people who each passed through Accenture at unknown times
+retain 2% and vanish beneath the display floor. Undated is a *state*, not a gap length.
+
+Correspondingly, the gap computation returns `unknown` rather than a number whenever the
+endpoints needed to establish separation are missing. It never substitutes the current date,
+or the counterpart's dates, for a missing one.
 
 ### 7.3 Proof artifacts and pair signals
 

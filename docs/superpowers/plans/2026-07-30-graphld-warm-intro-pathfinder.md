@@ -958,11 +958,10 @@ The highest-risk module in the project. An invented end date manufactures a mult
 - Consumes: `Interval`, `Endpoint`, `Overlap`, `YearMonth`, `knownAt`, `currentEnd`, `unknownEndpoint` from `src/types.ts`
 - Produces:
   - `toMonthIndex(ym: YearMonth): number` — months since year 0
-  - `resolveStart(e: Endpoint, other: Interval, now: YearMonth): { at: number; penalty: number } | null`
-  - `resolveEnd(e: Endpoint, start: number, now: YearMonth): { at: number; penalty: number } | null`
   - `overlapMonths(a: Interval, b: Interval, now: YearMonth): Overlap`
-  - `gapMonths(a: Interval, b: Interval, now: YearMonth): number` — whole months between two
-    non-overlapping intervals; `0` when they intersect
+  - `gapMonths(a: Interval, b: Interval, now: YearMonth): number | null` — whole months
+    between two non-overlapping intervals; `0` when they intersect; `null` when the
+    endpoints needed to establish separation are unknown
   - `endedYearsAgo(i: Interval, now: YearMonth): number | null`
   - `startYear(i: Interval): number | null`
 
@@ -978,6 +977,13 @@ The highest-risk module in the project. An invented end date manufactures a mult
 | `unknown` end | resolved start + 24 months | 0.55 |
 
 Year-only endpoints resolve pessimistically on purpose: the failure we are guarding against is inflated overlap, so ambiguity always shortens the intersection.
+
+**The untimed case overrides the whole table.** An interval with *neither* a known start nor a known end is untimed, and the rules above must not be composed to fill it in — seeding an unknown start from the counterpart and then an unknown end from that seed yields a fabricated 24-month window anchored at the counterpart's dates, which is exactly the invented overlap this module exists to prevent. So:
+
+- `overlapMonths` returns `{ months: 0, confidence: 0.6 × 0.55 }` when either side is untimed, before any endpoint resolution runs.
+- `gapMonths` returns `null` — not a number — whenever the endpoints needed to establish separation are missing. A separation is only computable from endpoints we actually have: to know A ended before B began requires A's end and B's start. Substituting the current date, or the counterpart's dates, for a missing endpoint invents a gap, and an invented gap is as damaging as an invented overlap.
+
+Untimed is a *state*, not a duration and not a gap length. Spec §7.2 gives it its own size-gated scoring row, which is also the correct home for "both alumni of the same tiny company, any era".
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1082,11 +1088,18 @@ describe('overlapMonths — unknown endpoints degrade confidence, never invent c
     expect(r.confidence).toBeCloseTo(0.9 * 0.55, 5);
   });
 
-  it('returns zero months and low confidence when both endpoints of one side are unknown', () => {
+  it('reports an untimed interval as zero months, never as an assumed window', () => {
     const a = iv(unknownEndpoint, unknownEndpoint);
     const b = iv(knownAt(2019, 1), knownAt(2021, 1));
     const r = overlapMonths(a, b, NOW);
+    expect(r.months).toBe(0);
     expect(r.confidence).toBeLessThan(0.4);
+  });
+
+  it('reports an untimed interval as zero months even against an ongoing counterpart', () => {
+    const a = iv(unknownEndpoint, unknownEndpoint);
+    const b = iv(knownAt(2015, 1), currentEnd);
+    expect(overlapMonths(a, b, NOW).months).toBe(0);
   });
 });
 
@@ -1142,6 +1155,32 @@ describe('gapMonths', () => {
     const yearOnly = iv(knownAt(2020), knownAt(2022, 1));
     const explicit = iv(knownAt(2020, 12), knownAt(2022, 1));
     expect(gapMonths(a, yearOnly, NOW)).toBe(gapMonths(a, explicit, NOW));
+  });
+
+  it('returns null when either side is untimed', () => {
+    const a = iv(unknownEndpoint, unknownEndpoint);
+    const b = iv(knownAt(2019, 1), knownAt(2021, 1));
+    expect(gapMonths(a, b, NOW)).toBeNull();
+    expect(gapMonths(b, a, NOW)).toBeNull();
+  });
+
+  it('does not invent a gap from an unknown start', () => {
+    // A's start is simply unrecorded; they plausibly overlapped with B.
+    const a = iv(unknownEndpoint, knownAt(2015, 1));
+    const b = iv(knownAt(2010, 1), knownAt(2020, 1));
+    expect(gapMonths(a, b, NOW)).toBe(0);
+  });
+
+  it('still measures a real gap when one side has an unknown start', () => {
+    const a = iv(unknownEndpoint, knownAt(2015, 1));
+    const b = iv(knownAt(2019, 1), knownAt(2021, 1));
+    expect(gapMonths(a, b, NOW)).toBe(48);
+  });
+
+  it('returns null when no direction is computable', () => {
+    const a = iv(knownAt(2018, 1), unknownEndpoint);
+    const b = iv(unknownEndpoint, knownAt(2016, 1));
+    expect(gapMonths(a, b, NOW)).toBeNull();
   });
 });
 
@@ -1217,12 +1256,29 @@ function resolveEndEndpoint(e: Endpoint, start: number, now: YearMonth): Resolve
 }
 
 /**
+ * An affiliation with neither a known start nor a known end carries no evidence
+ * of temporal co-presence. It must never be resolved into a concrete window:
+ * composing the unknown-start and unknown-end rules would manufacture a
+ * 24-month overlap anchored at the counterpart's dates. Callers report it as
+ * untimed and let the size-gated gap factor decide its worth.
+ */
+function isUntimed(i: Interval): boolean {
+  return i.start.kind === 'unknown' && i.end.kind === 'unknown';
+}
+
+/**
  * Intersect two intervals. Returns whole months of overlap plus a confidence in
  * (0,1] reflecting how much of the input was actually known. Endpoint ambiguity
  * always shortens the intersection — the failure mode being guarded against is
  * inflated overlap, never missed overlap.
  */
 export function overlapMonths(a: Interval, b: Interval, now: YearMonth): Overlap {
+  // Untimed on either side: no evidence of co-presence. Zero months, and the
+  // confidence records how little we knew.
+  if (isUntimed(a) || isUntimed(b)) {
+    return { months: 0, confidence: UNKNOWN_START_PENALTY * UNKNOWN_END_PENALTY };
+  }
+
   // Resolve the interval with the more certain start first, so an unknown start
   // has a concrete fallback to borrow.
   const aStartKnown = a.start.kind === 'known';
@@ -1248,27 +1304,44 @@ export function overlapMonths(a: Interval, b: Interval, now: YearMonth): Overlap
 }
 
 /**
- * Whole months separating two intervals that do not intersect; `0` when they do.
+ * Whole months separating two intervals that do not intersect; `0` when they do;
+ * `null` when the endpoints needed to establish separation are unknown.
  *
  * This is what makes sequential affiliations usable: A left a 30-person startup
  * in 2019 and X joined in 2020, so they never met — but alumni of tiny entities
  * know *of* each other and an introduction still lands. Scoring applies a
  * size-gated penalty to this number; matching does not filter on it.
  *
- * Endpoint resolution is identical to overlapMonths, so ambiguity shortens the
- * gap for the same reason it shortens an intersection.
+ * Returning `null` rather than a number is the correctness-critical part. A
+ * separation is only computable from endpoints we actually have: to know A ended
+ * before B began we need A's end and B's start. Substituting the current date or
+ * the counterpart's dates for a missing endpoint invents a gap, and an invented
+ * gap is as damaging as an invented overlap.
  */
-export function gapMonths(a: Interval, b: Interval, now: YearMonth): number {
-  const nowIdx = toMonthIndex(now);
-  const aStart = resolveStartEndpoint(a.start, nowIdx);
-  const bStart = resolveStartEndpoint(b.start, nowIdx);
-  const aEnd = resolveEndEndpoint(a.end, aStart.at, now);
-  const bEnd = resolveEndEndpoint(b.end, bStart.at, now);
+export function gapMonths(a: Interval, b: Interval, now: YearMonth): number | null {
+  if (isUntimed(a) || isUntimed(b)) return null;
 
-  // Positive only when one interval ends strictly before the other begins.
-  const aBeforeB = bStart.at - aEnd.at;
-  const bBeforeA = aStart.at - bEnd.at;
-  return Math.max(0, aBeforeB, bBeforeA);
+  const nowIdx = toMonthIndex(now);
+  const candidates: number[] = [];
+
+  // Did A end before B began? Needs A's end and B's start.
+  if (a.end.kind !== 'unknown' && b.start.kind !== 'unknown') {
+    const aStart = resolveStartEndpoint(a.start, nowIdx).at;
+    const aEnd = resolveEndEndpoint(a.end, aStart, now).at;
+    const bStart = resolveStartEndpoint(b.start, nowIdx).at;
+    candidates.push(bStart - aEnd);
+  }
+
+  // Did B end before A began? Needs B's end and A's start.
+  if (b.end.kind !== 'unknown' && a.start.kind !== 'unknown') {
+    const bStart = resolveStartEndpoint(b.start, nowIdx).at;
+    const bEnd = resolveEndEndpoint(b.end, bStart, now).at;
+    const aStart = resolveStartEndpoint(a.start, nowIdx).at;
+    candidates.push(aStart - bEnd);
+  }
+
+  if (candidates.length === 0) return null;
+  return Math.max(0, ...candidates);
 }
 
 /** Whole years since the interval ended. `0` if ongoing, `null` if unknowable. */
