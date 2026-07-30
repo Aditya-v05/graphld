@@ -695,6 +695,14 @@ describe('Person', () => {
 });
 ```
 
+The shipped `tests/identity.test.ts` also contains a `canonicalSlug invariants over
+generated input` block: ~42k inputs built from the cross product of scheme, host,
+path-prefix, slug and injected-junk fragments, asserting four safety invariants
+(authority is really linkedin.com; slug holds no separator, whitespace or control
+character; never throws; deterministic) plus one liveness invariant (a real profile
+url wrapped in anything `trim` removes still resolves). Case tests alone missed a
+defect in each of the three previous rounds.
+
 - [ ] **Step 2: Run tests to verify they fail**
 
 Run: `npx vitest run tests/types.test.ts`
@@ -2126,58 +2134,77 @@ const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
 const SCHEME_AT_START = /^[a-z][a-z0-9+.-]*:/i;
 
 /**
- * Whitespace or a control character in the *interior* of a URL.
+ * Whitespace, a control character, or a lone surrogate: junk that a valid URL never
+ * contains, in either the raw input or a decoded slug.
  *
- * A valid URL has none: a real space is percent-encoded. An interior occurrence
- * means the input was mangled or is adversarial, and the parser's handling of them
- * is treacherous — WHATWG strips tab, LF and CR from anywhere in the string, so
- * `.../in/jane<LF>https://evil.com` silently collapses into one URL and yields the
- * garbage slug `janehttps:`. U+2028 and U+2029 survive parsing but are then
- * swallowed by the slug capture to the same effect.
+ * One class serves both checks so the two can never drift apart — enumerating
+ * separators by hand has already failed twice here. `\s` covers every Unicode space,
+ * both line separators, NBSP and the BOM. `\p{Cc}` adds the C0 and C1 controls that
+ * `\s` omits, which matters in both positions: raw, because WHATWG strips tab, LF and
+ * CR from anywhere in the string, so `.../in/jane<LF>https://evil.com` silently
+ * collapses into one URL and yields the garbage slug `janehttps:`; and decoded,
+ * because the parser leaves `%00` and `%7f` intact in `pathname`, so they survive
+ * percent-decoding into the slug itself. `\p{Cs}` rejects a lone surrogate rather
+ * than letting the parser substitute U+FFFD into somebody's identity.
  *
- * Enumerating separators by hand has now failed twice. `\s` covers every Unicode
- * space, both line separators, NBSP and the BOM; the explicit ranges add the C0 and
- * C1 controls that `\s` omits. Leading and trailing whitespace is stripped before
- * this runs, so an ordinary CSV artifact such as a trailing CRLF is accepted rather
- * than rejected.
+ * Deliberately excluded: `\p{Cf}` format characters. ZWNJ (U+200C) appears in
+ * legitimate Persian and Indic vanity slugs, and dropping those people is the very
+ * failure this function exists to prevent. So an injected ZWSP splits one record in
+ * two rather than merging two people into one — the safe direction of the two.
+ *
+ * Leading and trailing whitespace is stripped before this runs, so an ordinary CSV
+ * artifact such as a trailing CRLF is accepted rather than rejected.
  */
-const INTERIOR_JUNK = /[\s\u0000-\u001f\u007f-\u009f]/;
+const URL_JUNK = /[\s\p{Cc}\p{Cs}]/u;
 
-/** A decoded slug can contain neither a path separator nor whitespace. */
-const BAD_IN_SLUG = /[/\s]/;
+/**
+ * True for linkedin.com itself, or a subdomain of it whose every label is non-empty.
+ *
+ * A bare `endsWith('.linkedin.com')` also accepts `.linkedin.com`, `..linkedin.com`
+ * and `www..linkedin.com`; a length test rejects the first but still admits the other
+ * two, whose empty labels are not DNS names at all.
+ */
+function isLinkedInHost(host: string): boolean {
+  if (host === LINKEDIN_HOST) return true;
+  if (!host.endsWith(`.${LINKEDIN_HOST}`)) return false;
+  const prefix = host.slice(0, host.length - LINKEDIN_HOST.length - 1);
+  return prefix.length > 0 && !prefix.split('.').includes('');
+}
 
 /**
  * Reduce any LinkedIn profile URL to its `/in/<slug>` identity, or null.
  *
  * The complete rule, in order. Each clause exists because omitting it produced a
- * real defect: three successive attempts at this function fixed the case they were
- * shown and broke another, so the ordering below is the specification, not an
+ * real defect: successive attempts at this function fixed the case they were shown
+ * and broke another, so the ordering below is the specification, not an
  * implementation detail.
  *
- *  1. falsy input                                  -> null
+ *  1. non-string or falsy input                     -> null
  *  2. trim first, so ordinary surrounding whitespace
  *     and CSV line endings are harmless
- *  3. empty after trimming                         -> null
- *  4. interior whitespace or control character      -> null
+ *  3. empty after trimming                          -> null
+ *  4. whitespace, control character or lone surrogate
+ *     anywhere in what remains                      -> null
  *  5. scheme: leading `//` -> `https:`; scheme at
  *     start -> as given; otherwise -> `https://`
- *  6. unparseable                                  -> null
- *  7. protocol not http/https                      -> null
+ *  6. unparseable                                   -> null
+ *  7. protocol not http/https                       -> null
  *  8. host, lowercased, one trailing dot stripped:
- *     must be linkedin.com, or a subdomain with a
- *     non-empty leftmost label                     -> else null
+ *     must be linkedin.com, or a subdomain of it
+ *     with every label non-empty                    -> else null
  *  9. pathname must match /in/<slug>, case-insensitively
  * 10. percent-decode keeping the raw value on a
  *     malformed escape; lowercase; trim; reject a
- *     slug containing a separator or whitespace
+ *     slug that is empty or holds a `/` or any of
+ *     the junk in clause 4
  */
 export function canonicalSlug(url: string | null | undefined): string | null {
-  if (!url) return null;
+  if (!url || typeof url !== 'string') return null;
 
   const raw = url.trim();
   if (raw === '') return null;
 
-  if (INTERIOR_JUNK.test(raw)) return null;
+  if (URL_JUNK.test(raw)) return null;
 
   const withScheme = raw.startsWith('//')
     ? `https:${raw}`
@@ -2196,13 +2223,7 @@ export function canonicalSlug(url: string | null | undefined): string | null {
 
   // A root-qualified FQDN ("linkedin.com.") is DNS-equivalent to the bare host.
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-
-  // Exact host, or a subdomain with a non-empty leftmost label. The length test
-  // rejects a bare ".linkedin.com", whose empty label satisfies endsWith trivially.
-  const isExact = host === LINKEDIN_HOST;
-  const isSubdomain =
-    host.endsWith(`.${LINKEDIN_HOST}`) && host.length > LINKEDIN_HOST.length + 1;
-  if (!isExact && !isSubdomain) return null;
+  if (!isLinkedInHost(host)) return null;
 
   const m = SLUG_PATH.exec(parsed.pathname);
   if (!m?.[1]) return null;
@@ -2214,7 +2235,7 @@ export function canonicalSlug(url: string | null | undefined): string | null {
     // Malformed escape: keep the raw slug rather than dropping the person.
   }
   slug = slug.toLowerCase().trim();
-  if (slug === '' || BAD_IN_SLUG.test(slug)) return null;
+  if (slug === '' || slug.includes('/') || URL_JUNK.test(slug)) return null;
   return slug;
 }
 
