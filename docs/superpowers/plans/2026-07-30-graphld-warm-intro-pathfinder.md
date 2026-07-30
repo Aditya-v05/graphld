@@ -1924,6 +1924,30 @@ describe('canonicalSlug', () => {
     expect(canonicalSlug('https://www.linkedin.com/in/jane-doe-8a1/')).toBe('jane-doe-8a1');
   });
 
+  it('handles a scheme with no www subdomain', () => {
+    expect(canonicalSlug('https://linkedin.com/in/jane-doe-8a1')).toBe('jane-doe-8a1');
+    expect(canonicalSlug('http://linkedin.com/in/jane-doe-8a1')).toBe('jane-doe-8a1');
+  });
+
+  it('collapses the www and no-www forms to the same slug', () => {
+    // Two sources holding the same person must dedup on slug; if one form nulls
+    // out, the pair falls to name+org, which must not merge, and one person
+    // becomes two ranked records.
+    expect(canonicalSlug('https://linkedin.com/in/janedoe87'))
+      .toBe(canonicalSlug('https://www.linkedin.com/in/janedoe87'));
+  });
+
+  it('strips legacy matrix parameters from the slug', () => {
+    expect(canonicalSlug('https://www.linkedin.com/in/jsmith;jsessionid=ABC123')).toBe('jsmith');
+  });
+
+  it('rejects lookalike hosts', () => {
+    expect(canonicalSlug('https://mylinkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://notlinkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com.evil.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://evil.com/redirect?to=linkedin.com/in/jane')).toBeNull();
+  });
+
   it('handles a locale subdomain', () => {
     expect(canonicalSlug('https://in.linkedin.com/in/jane-doe-8a1')).toBe('jane-doe-8a1');
     expect(canonicalSlug('https://uk.linkedin.com/in/jane-doe-8a1/')).toBe('jane-doe-8a1');
@@ -2036,7 +2060,20 @@ export interface IdentityKey {
   primaryOrgId: string | null;
 }
 
-const PROFILE_PATH = /(?:^|\.)linkedin\.com\/in\/([^/?#]+)/i;
+/**
+ * Matches the `/in/<slug>` portion of a LinkedIn profile URL.
+ *
+ * The leading `(?:^|[./])` accepts three real shapes: a bare `linkedin.com/...`
+ * at the start of the string, a subdomain form where a `.` precedes the host
+ * (`www.linkedin.com`, `in.linkedin.com`), and a scheme-prefixed form with no
+ * subdomain (`https://linkedin.com/...`), where the preceding character is the
+ * `/` of `//`. Requiring one of those three prevents a lookalike host such as
+ * `mylinkedin.com` from matching.
+ *
+ * `;` is excluded from the slug so legacy matrix parameters
+ * (`/in/jsmith;jsessionid=...`) do not become part of the identity.
+ */
+const PROFILE_PATH = /(?:^|[./])linkedin\.com\/in\/([^/?#;]+)/i;
 
 /**
  * Reduce any LinkedIn profile URL shape to its `/in/<slug>` component,
