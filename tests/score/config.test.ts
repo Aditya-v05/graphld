@@ -1,0 +1,138 @@
+import { describe, it, expect } from 'vitest';
+import { ENTITY_KINDS } from '../../src/types.js';
+import {
+  loadScoringConfig,
+  bucketFactor,
+  functionRelation,
+  gapFactor,
+} from '../../src/score/config.js';
+
+const cfg = loadScoringConfig();
+
+describe('loadScoringConfig', () => {
+  it('loads with a non-empty version string, recorded on every prediction', () => {
+    expect(cfg.version.length).toBeGreaterThan(0);
+  });
+
+  it('carries the clamp and champion cap (design §7.5 / §8.1)', () => {
+    expect(cfg.edgeClamp).toBe(0.92);
+    expect(cfg.maxPathsPerChampion).toBe(2);
+  });
+
+  it('has the named adjacent-function pairs', () => {
+    expect(cfg.adjacentFunctionPairs).toContainEqual(['sales', 'marketing']);
+    expect(cfg.adjacentFunctionPairs).toContainEqual(['engineering', 'product']);
+  });
+
+  it('has the corroboration weights and cap from design §8.1', () => {
+    expect(cfg.corroboration.edgeWeights).toEqual([1.0, 0.7, 0.5, 0.35]);
+    expect(cfg.corroboration.maxEdges).toBe(4);
+  });
+
+  it('has a base rate for every entity kind except artifact, and only those', () => {
+    const expectedKinds = ENTITY_KINDS.filter((k) => k !== 'artifact').slice().sort();
+    const actualKinds = Object.keys(cfg.base).sort();
+    expect(actualKinds).toEqual(expectedKinds);
+  });
+
+  it('sits every artifact floor above every entity base rate — proof outranks inference', () => {
+    const maxBase = Math.max(...Object.values(cfg.base));
+    const minFloor = Math.min(...Object.values(cfg.artifact));
+    expect(minFloor).toBeGreaterThan(maxBase);
+  });
+});
+
+describe('bucketFactor', () => {
+  const buckets = [
+    { max: 10, factor: 2.4 },
+    { max: 40, factor: 2.0 },
+  ];
+
+  it('returns the first bucket whose max is at least the value', () => {
+    expect(bucketFactor(1, buckets, 0.1)).toBe(2.4);
+    expect(bucketFactor(10, buckets, 0.1)).toBe(2.4);
+    expect(bucketFactor(11, buckets, 0.1)).toBe(2.0);
+    expect(bucketFactor(40, buckets, 0.1)).toBe(2.0);
+  });
+
+  it('falls back to `above` past the last bucket', () => {
+    expect(bucketFactor(41, buckets, 0.1)).toBe(0.1);
+  });
+
+  it('matches the configured entity-size buckets at their boundaries', () => {
+    expect(bucketFactor(10, cfg.entity.size.buckets, cfg.entity.size.above)).toBe(2.4);
+    expect(bucketFactor(11, cfg.entity.size.buckets, cfg.entity.size.above)).toBe(2.0);
+    expect(bucketFactor(2001, cfg.entity.size.buckets, cfg.entity.size.above)).toBe(0.45);
+  });
+});
+
+describe('functionRelation', () => {
+  it('is "same" for identical functions', () => {
+    expect(functionRelation('sales', 'sales', cfg)).toBe('same');
+  });
+
+  it('is "adjacent" for a configured pair, in either order', () => {
+    expect(functionRelation('sales', 'marketing', cfg)).toBe('adjacent');
+    expect(functionRelation('marketing', 'sales', cfg)).toBe('adjacent');
+    expect(functionRelation('engineering', 'product', cfg)).toBe('adjacent');
+    expect(functionRelation('product', 'engineering', cfg)).toBe('adjacent');
+  });
+
+  it('is "distant" for an unrelated pair', () => {
+    expect(functionRelation('sales', 'legal', cfg)).toBe('distant');
+  });
+
+  it('is "unknown" when either side has no derived function', () => {
+    expect(functionRelation(null, 'sales', cfg)).toBe('unknown');
+    expect(functionRelation('sales', null, cfg)).toBe('unknown');
+    expect(functionRelation(null, null, cfg)).toBe('unknown');
+  });
+});
+
+describe('gapFactor', () => {
+  it('is monotonically non-increasing as the gap widens, for every size band', () => {
+    const gaps = [0, 6, 24, 60, 120];
+    for (const size of [20, 100, 5000]) {
+      const values = gaps.map((g) => gapFactor(g, size, cfg));
+      for (let i = 1; i < values.length; i++) {
+        expect(values[i]!).toBeLessThanOrEqual(values[i - 1]!);
+      }
+    }
+  });
+
+  it('is monotonically non-decreasing as the entity shrinks, for every fixed gap', () => {
+    for (const gap of [0, 6, 24, 60, 120]) {
+      const small = gapFactor(gap, 20, cfg);
+      const medium = gapFactor(gap, 100, cfg);
+      const large = gapFactor(gap, 5000, cfg);
+      expect(small).toBeGreaterThanOrEqual(medium);
+      expect(medium).toBeGreaterThanOrEqual(large);
+    }
+  });
+
+  it('gives an unknown size the large-band (>150) treatment', () => {
+    for (const gap of [0, 6, 24, 60, 120]) {
+      expect(gapFactor(gap, null, cfg)).toBe(gapFactor(gap, 5000, cfg));
+    }
+    expect(gapFactor(null, null, cfg)).toBe(gapFactor(null, 5000, cfg));
+  });
+
+  it('routes a null gap to its own untimed row, not the widest numeric-gap row', () => {
+    // Small and medium bands: the design table gives untimed a distinct,
+    // higher value than the >84-month row (0.20 vs 0.15, 0.08 vs 0.06).
+    expect(gapFactor(null, 20, cfg)).not.toBe(gapFactor(121, 20, cfg));
+    expect(gapFactor(null, 100, cfg)).not.toBe(gapFactor(121, 100, cfg));
+    expect(gapFactor(null, 20, cfg)).toBeGreaterThan(gapFactor(121, 20, cfg));
+    expect(gapFactor(null, 100, cfg)).toBeGreaterThan(gapFactor(121, 100, cfg));
+    // In the large/unknown band the design table happens to give untimed
+    // and >84 the same value (0.02 both) — noted as a numeric coincidence,
+    // not a bug: it is still its own row, just one that ties here.
+    expect(gapFactor(null, 5000, cfg)).toBe(gapFactor(121, 5000, cfg));
+  });
+
+  it('keeps the untimed row well below the "simultaneous" row in every band', () => {
+    for (const size of [20, 100, 5000]) {
+      expect(gapFactor(null, size, cfg)).toBeLessThan(gapFactor(0, size, cfg));
+    }
+  });
+});

@@ -1,0 +1,165 @@
+# Scoring layer constants for the warm-intro pathfinder. See design §7.
+#
+# Every number here is a hand-picked prior, not a fitted coefficient — it can
+# be read, explained to a salesperson, and retuned without touching code.
+# Bump `version` whenever a number below changes; it is recorded on every
+# logged prediction (see src/store/predictions.ts) so a retune is traceable.
+version = "2026-07-30.1"
+
+# Clamp on every edge probability. Never claim certainty.
+edge_clamp = 0.92
+
+# Ranking caps paths per champion before the display limit, so the output
+# surfaces distinct askers rather than one champion's many routes (§8.1).
+max_paths_per_champion = 2
+
+# Function pairs treated as "adjacent" rather than "distant". Only the pairs
+# the design calls out by name (§7.1, §7.4) — not a general adjacency graph.
+adjacent_function_pairs = [
+  ["sales", "marketing"],
+  ["engineering", "product"],
+]
+
+# Parallel edges between the same pair combine by discounted noisy-OR (§8.1):
+# the strongest edge counts fully, each additional one less, because the
+# signals are correlated rather than independent.
+[corroboration]
+edge_weights = [1.0, 0.7, 0.5, 0.35]
+max_edges = 4
+
+# Per-kind base rate for the entity-overlap scorer (§7.1). `artifact` is
+# deliberately absent here: it scores by override (see [artifact] below),
+# never through this multiplier chain — reaching the entity scorer with an
+# artifact candidate is a bug, not a missing base rate.
+[base]
+company_cohort    = 0.42
+accelerator_batch = 0.40
+fellowship        = 0.40
+military_unit     = 0.45
+company_unit      = 0.38
+company           = 0.35
+organization      = 0.30
+program           = 0.22
+school            = 0.12
+
+# Shared multiplicative factors, applied to every entity kind (§7.1).
+
+[entity.size]
+# People in the entity at the time of the affiliation — the discriminating
+# term that lets a narrow team at a huge company score like the small group
+# it actually was. `unknown` sits close to the middle-small end rather than
+# the huge end: unresolvable size is uncertainty, not hugeness.
+buckets = [
+  { max = 10, factor = 2.4 },
+  { max = 40, factor = 2.0 },
+  { max = 150, factor = 1.5 },
+  { max = 500, factor = 1.0 },
+  { max = 2000, factor = 0.7 },
+]
+above   = 0.45
+unknown = 0.85
+
+[entity.duration]
+# Whole months of overlap.
+buckets = [
+  { max = 2, factor = 0.4 },
+  { max = 8, factor = 0.75 },
+  { max = 18, factor = 1.0 },
+  { max = 36, factor = 1.25 },
+]
+above = 1.4
+
+[entity.function]
+same     = 1.4
+adjacent = 1.1
+distant  = 0.75
+unknown  = 0.9
+
+[entity.location]
+same_city    = 1.35
+same_country = 0.9
+different    = 0.6
+unknown      = 0.95
+
+[entity.seniority]
+# `mgr_report` is the shape a real manager/report pair has: one tier apart
+# in the same function. `two_tiers_apart` is not in the design table; it is
+# interpolated between `one_tier_apart` and `far_apart` pending real labels.
+mgr_report      = 1.5
+same_tier       = 1.25
+one_tier_apart  = 1.1
+two_tiers_apart = 0.8
+far_apart       = 0.5
+
+[entity.recency]
+# Whole years since the later of the two affiliations ended.
+buckets = [
+  { max = 3, factor = 1.0 },
+  { max = 7, factor = 0.9 },
+  { max = 12, factor = 0.75 },
+]
+above = 0.6
+# Not in the design table: neither affiliation has a knowable end. No
+# penalty — consistent with "unresolvable is uncertainty, not the worst case".
+unknown = 1.0
+
+# f_gap(gap_months, size_est) — size-gated because a sequential overlap only
+# means anything at a small entity (§7.2). Rows: simultaneous, 1-12mo,
+# 13-36mo, 37-84mo, >84mo, and `untimed` — the home for an affiliation with
+# no known start and no known end. `untimed` is its own row, not the
+# widest-gap row: undated is a state, not a distance.
+[gap]
+small  = { zero = 1.00, short = 0.55, medium = 0.40, long = 0.25, very_long = 0.15, untimed = 0.20 }
+medium = { zero = 1.00, short = 0.35, medium = 0.22, long = 0.12, very_long = 0.06, untimed = 0.08 }
+large  = { zero = 1.00, short = 0.08, medium = 0.05, long = 0.03, very_long = 0.02, untimed = 0.02 }
+
+# Proof-grade floors (§7.3). Artifacts override the multiplier chain
+# entirely rather than being run through it: a shared patent between two
+# people at a 40,000-person employer would be shredded by `f_size`, and
+# nothing else the model knows should be able to argue a shared patent down.
+[artifact]
+patent      = 0.88
+publication = 0.85
+project     = 0.75
+
+# Present-day colleague scorer (§7.4). No shared history and no interval:
+# its strength comes entirely from present org structure.
+[colleague]
+base = 0.30
+
+[colleague.headcount]
+buckets = [
+  { max = 50, factor = 2.6 },
+  { max = 200, factor = 2.2 },
+  { max = 1000, factor = 1.6 },
+  { max = 5000, factor = 1.0 },
+]
+above = 0.6
+# Not in the design table: no current headcount on record. No adjustment.
+unknown = 1.0
+
+[colleague.function]
+same     = 1.6
+adjacent = 1.35
+distant  = 0.7
+# `unknown` (either side's function undetermined) is not in the design
+# table; handled in code as no adjustment rather than configured here.
+
+[colleague.seniority]
+# `both_vp_plus` fires whenever both tiers are vp-or-above, regardless of
+# exact tier match — the leadership-team effect: a VP Marketing and a VP
+# Sales at a 300-person company share a weekly meeting; a VP Sales and a
+# backend IC at 4,000 do not. `one_tier_apart` / `two_tiers_apart` are not
+# in the design table; interpolated linearly between `same_tier` and
+# `far_apart` pending real labels.
+both_vp_plus    = 1.7
+same_tier       = 1.3
+one_tier_apart  = 1.0
+two_tiers_apart = 0.7
+far_apart       = 0.4
+
+[colleague.tenure]
+both_long    = 1.15
+either_short = 0.6
+# The remaining case (mixed tenure — neither both long nor either short) is
+# not in the design table; handled in code as no adjustment.

@@ -1,0 +1,330 @@
+import { readFileSync } from 'node:fs';
+import { parse } from 'smol-toml';
+import { z } from 'zod';
+import type { EntityKind, Function_ } from '../types.js';
+import { FUNCTIONS } from '../types.js';
+
+const FUNCTION_VALUES = [...FUNCTIONS] as [Function_, ...Function_[]];
+const FunctionSchema = z.enum(FUNCTION_VALUES);
+
+const BucketRowSchema = z
+  .object({ max: z.number().int().nonnegative(), factor: z.number().positive() })
+  .strict();
+
+const BucketsSchema = z.object({
+  buckets: z.array(BucketRowSchema).min(1),
+  above: z.number().positive(),
+});
+
+const GapRowSchema = z
+  .object({
+    zero: z.number().min(0).max(1),
+    short: z.number().min(0).max(1),
+    medium: z.number().min(0).max(1),
+    long: z.number().min(0).max(1),
+    very_long: z.number().min(0).max(1),
+    untimed: z.number().min(0).max(1),
+  })
+  .strict();
+
+const RawConfigSchema = z.object({
+  version: z.string().min(1),
+  edge_clamp: z.number().min(0).max(1),
+  max_paths_per_champion: z.number().int().positive(),
+  adjacent_function_pairs: z.array(z.tuple([FunctionSchema, FunctionSchema])),
+  corroboration: z
+    .object({
+      edge_weights: z.array(z.number().min(0).max(1)).min(1),
+      max_edges: z.number().int().positive(),
+    })
+    .strict(),
+  base: z
+    .object({
+      company: z.number().min(0).max(1),
+      company_unit: z.number().min(0).max(1),
+      company_cohort: z.number().min(0).max(1),
+      school: z.number().min(0).max(1),
+      program: z.number().min(0).max(1),
+      accelerator_batch: z.number().min(0).max(1),
+      fellowship: z.number().min(0).max(1),
+      military_unit: z.number().min(0).max(1),
+      organization: z.number().min(0).max(1),
+    })
+    .strict(),
+  entity: z
+    .object({
+      size: BucketsSchema.extend({ unknown: z.number().positive() }).strict(),
+      duration: BucketsSchema.strict(),
+      function: z
+        .object({
+          same: z.number().positive(),
+          adjacent: z.number().positive(),
+          distant: z.number().positive(),
+          unknown: z.number().positive(),
+        })
+        .strict(),
+      location: z
+        .object({
+          same_city: z.number().positive(),
+          same_country: z.number().positive(),
+          different: z.number().positive(),
+          unknown: z.number().positive(),
+        })
+        .strict(),
+      seniority: z
+        .object({
+          mgr_report: z.number().positive(),
+          same_tier: z.number().positive(),
+          one_tier_apart: z.number().positive(),
+          two_tiers_apart: z.number().positive(),
+          far_apart: z.number().positive(),
+        })
+        .strict(),
+      recency: BucketsSchema.extend({ unknown: z.number().positive() }).strict(),
+    })
+    .strict(),
+  gap: z
+    .object({
+      small: GapRowSchema,
+      medium: GapRowSchema,
+      large: GapRowSchema,
+    })
+    .strict(),
+  artifact: z
+    .object({
+      patent: z.number().min(0).max(1),
+      publication: z.number().min(0).max(1),
+      project: z.number().min(0).max(1),
+    })
+    .strict(),
+  colleague: z
+    .object({
+      base: z.number().min(0).max(1),
+      headcount: BucketsSchema.extend({ unknown: z.number().positive() }).strict(),
+      function: z
+        .object({
+          same: z.number().positive(),
+          adjacent: z.number().positive(),
+          distant: z.number().positive(),
+        })
+        .strict(),
+      seniority: z
+        .object({
+          both_vp_plus: z.number().positive(),
+          same_tier: z.number().positive(),
+          one_tier_apart: z.number().positive(),
+          two_tiers_apart: z.number().positive(),
+          far_apart: z.number().positive(),
+        })
+        .strict(),
+      tenure: z
+        .object({
+          both_long: z.number().positive(),
+          either_short: z.number().positive(),
+        })
+        .strict(),
+    })
+    .strict(),
+});
+
+type RawConfig = z.infer<typeof RawConfigSchema>;
+
+export interface BucketRow {
+  max: number;
+  factor: number;
+}
+
+export interface BucketedFactor {
+  buckets: BucketRow[];
+  above: number;
+}
+
+export interface GapRow {
+  zero: number;
+  short: number;
+  medium: number;
+  long: number;
+  veryLong: number;
+  untimed: number;
+}
+
+/** Base rate per entity kind — every `EntityKind` except `artifact`. */
+export type BaseRates = Record<Exclude<EntityKind, 'artifact'>, number>;
+
+export interface ScoringConfig {
+  version: string;
+  edgeClamp: number;
+  maxPathsPerChampion: number;
+  adjacentFunctionPairs: Array<[Function_, Function_]>;
+  corroboration: { edgeWeights: number[]; maxEdges: number };
+  base: BaseRates;
+  entity: {
+    size: BucketedFactor & { unknown: number };
+    duration: BucketedFactor;
+    function: { same: number; adjacent: number; distant: number; unknown: number };
+    location: { sameCity: number; sameCountry: number; different: number; unknown: number };
+    seniority: {
+      mgrReport: number;
+      sameTier: number;
+      oneTierApart: number;
+      twoTiersApart: number;
+      farApart: number;
+    };
+    recency: BucketedFactor & { unknown: number };
+  };
+  gap: { small: GapRow; medium: GapRow; large: GapRow };
+  artifact: { patent: number; publication: number; project: number };
+  colleague: {
+    base: number;
+    headcount: BucketedFactor & { unknown: number };
+    function: { same: number; adjacent: number; distant: number };
+    seniority: {
+      bothVpPlus: number;
+      sameTier: number;
+      oneTierApart: number;
+      twoTiersApart: number;
+      farApart: number;
+    };
+    tenure: { bothLong: number; eitherShort: number };
+  };
+}
+
+function toGapRow(r: RawConfig['gap']['small']): GapRow {
+  return {
+    zero: r.zero,
+    short: r.short,
+    medium: r.medium,
+    long: r.long,
+    veryLong: r.very_long,
+    untimed: r.untimed,
+  };
+}
+
+/**
+ * Reads and validates `config/scoring.toml`. Every constant the scorer uses
+ * lives in this one file, versioned, so the eval loop (design §12) can
+ * retune without touching code. Throws on any missing or malformed field —
+ * a scorer silently defaulting a constant is worse than one that fails to
+ * load.
+ */
+export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
+  const raw = RawConfigSchema.parse(parse(readFileSync(path, 'utf8')));
+
+  return {
+    version: raw.version,
+    edgeClamp: raw.edge_clamp,
+    maxPathsPerChampion: raw.max_paths_per_champion,
+    adjacentFunctionPairs: raw.adjacent_function_pairs.map(([a, b]) => [a, b]),
+    corroboration: {
+      edgeWeights: raw.corroboration.edge_weights,
+      maxEdges: raw.corroboration.max_edges,
+    },
+    base: raw.base,
+    entity: {
+      size: { ...raw.entity.size },
+      duration: { ...raw.entity.duration },
+      function: raw.entity.function,
+      location: {
+        sameCity: raw.entity.location.same_city,
+        sameCountry: raw.entity.location.same_country,
+        different: raw.entity.location.different,
+        unknown: raw.entity.location.unknown,
+      },
+      seniority: {
+        mgrReport: raw.entity.seniority.mgr_report,
+        sameTier: raw.entity.seniority.same_tier,
+        oneTierApart: raw.entity.seniority.one_tier_apart,
+        twoTiersApart: raw.entity.seniority.two_tiers_apart,
+        farApart: raw.entity.seniority.far_apart,
+      },
+      recency: { ...raw.entity.recency },
+    },
+    gap: {
+      small: toGapRow(raw.gap.small),
+      medium: toGapRow(raw.gap.medium),
+      large: toGapRow(raw.gap.large),
+    },
+    artifact: raw.artifact,
+    colleague: {
+      base: raw.colleague.base,
+      headcount: { ...raw.colleague.headcount },
+      function: raw.colleague.function,
+      seniority: {
+        bothVpPlus: raw.colleague.seniority.both_vp_plus,
+        sameTier: raw.colleague.seniority.same_tier,
+        oneTierApart: raw.colleague.seniority.one_tier_apart,
+        twoTiersApart: raw.colleague.seniority.two_tiers_apart,
+        farApart: raw.colleague.seniority.far_apart,
+      },
+      tenure: {
+        bothLong: raw.colleague.tenure.both_long,
+        eitherShort: raw.colleague.tenure.either_short,
+      },
+    },
+  };
+}
+
+/**
+ * Looks up the factor for `value` in an ascending list of `{ max, factor }`
+ * buckets — the first bucket whose `max` is at least `value` wins, and
+ * `above` covers everything past the last bucket. Buckets are assumed
+ * sorted ascending by `max`, which every table in `scoring.toml` is.
+ */
+export function bucketFactor(value: number, buckets: readonly BucketRow[], above: number): number {
+  for (const bucket of buckets) {
+    if (value <= bucket.max) return bucket.factor;
+  }
+  return above;
+}
+
+export type FunctionRelation = 'same' | 'adjacent' | 'distant' | 'unknown';
+
+/**
+ * Classifies a pair of functions for the shared/adjacent/distant/unknown
+ * factor tables used by both the entity and colleague scorers. `unknown`
+ * when either side's function was never derived — absence of a signal,
+ * not evidence of distance.
+ */
+export function functionRelation(
+  a: Function_ | null,
+  b: Function_ | null,
+  cfg: ScoringConfig,
+): FunctionRelation {
+  if (a === null || b === null) return 'unknown';
+  if (a === b) return 'same';
+  const adjacent = cfg.adjacentFunctionPairs.some(
+    ([x, y]) => (x === a && y === b) || (x === b && y === a),
+  );
+  return adjacent ? 'adjacent' : 'distant';
+}
+
+type SizeBand = 'small' | 'medium' | 'large';
+
+/**
+ * `size <= 40` is small, `41-150` is medium, everything else — including an
+ * unknown size — is large. An unknown `sizeEst` falls in the large band on
+ * purpose: a gap needs positive evidence the entity was small before it is
+ * worth anything (design §7.2).
+ */
+function sizeBand(sizeEst: number | null): SizeBand {
+  if (sizeEst === null) return 'large';
+  if (sizeEst <= 40) return 'small';
+  if (sizeEst <= 150) return 'medium';
+  return 'large';
+}
+
+/**
+ * `f_gap` — the size-gated sequential-affiliation factor (design §7.2). A
+ * `null` `gapMonths` means the affiliation is untimed (no known start and
+ * no known end on at least one side) and gets its own `untimed` row, never
+ * the widest-gap row: undated is a state, not a distance.
+ */
+export function gapFactor(gapMonths: number | null, sizeEst: number | null, cfg: ScoringConfig): number {
+  const row = cfg.gap[sizeBand(sizeEst)];
+  if (gapMonths === null) return row.untimed;
+  if (gapMonths === 0) return row.zero;
+  if (gapMonths <= 12) return row.short;
+  if (gapMonths <= 36) return row.medium;
+  if (gapMonths <= 84) return row.long;
+  return row.veryLong;
+}
