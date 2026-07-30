@@ -1,0 +1,375 @@
+import { z } from 'zod';
+import {
+  FUNCTIONS,
+  type Derived,
+  type EntityKind,
+  type Function_,
+  type Seniority,
+  type SizeBasis,
+} from '../types.js';
+import type { LlmClient } from '../providers/llm.js';
+
+/**
+ * A role string mined for three independent facts: what the person did
+ * (`function`), how senior they were (`seniority`), and — the piece that
+ * actually moves `sizeEst` — whether the string implies something narrower
+ * than the whole employer (`narrower`).
+ *
+ * `narrower` is null far more often than not, on purpose. Guessing that a
+ * standing team name is a dated cohort asserts a large organisation is a
+ * handful of people who all know each other; that is the expensive mistake
+ * this module is built to avoid, so `narrower` is only ever populated on
+ * explicit textual evidence, never on a hunch.
+ */
+export interface RoleFacts {
+  function: Derived<Function_> | null;
+  seniority: Derived<Seniority> | null;
+  narrower: {
+    kind: EntityKind;
+    label: string;
+    /** People in the implied cohort/unit, or null when unitsize.ts should estimate it. */
+    sizeHint: number | null;
+    sizeBasis: SizeBasis;
+  } | null;
+}
+
+/** Rules first, model for the residue: how many role strings go in one LLM request. */
+export const ROLE_BATCH = 25;
+
+// ---------------------------------------------------------------------------
+// Seniority and function — deterministic keyword rules.
+// ---------------------------------------------------------------------------
+
+/** Ordered highest-signal first: the first match wins, so "Senior Director" reads as director. */
+const SENIORITY_RULES: Array<[RegExp, Seniority]> = [
+  [/\b(co-?founder|founder)\b/i, 'founder'],
+  [/\b(c[a-z]{1,2}o|chief\s+\w+(?:\s+\w+)?\s+officer|chief\s+of\s+staff)\b/i, 'cxo'],
+  [/\b(s?vp|evp|avp|vice\s+president|head\s+of|global\s+head)\b/i, 'vp'],
+  [/\b(director|dir\.)\b/i, 'director'],
+  [/\b(manager|mgr\.?|supervisor)\b/i, 'manager'],
+  [/\b(lead|principal|architect)\b/i, 'lead'],
+  [/\b(senior|sr\.?|staff)\b/i, 'senior_ic'],
+];
+
+/**
+ * Ordered so a more specific function wins over a generic one it overlaps
+ * with in vocabulary: "design" before "product" (a Product Designer is
+ * design, not product), "data" before "engineering" (a Data Engineer is
+ * data, not plain engineering).
+ */
+const FUNCTION_RULES: Array<[RegExp, Function_]> = [
+  [/\b(chief\s+executive|chief\s+operating|chief\s+of\s+staff|ceo|coo)\b/i, 'exec'],
+  [/\b(product\s+design|\bux\b|\bui\b|designer|design)\b/i, 'design'],
+  [/\b(product\s+(manager|owner|lead)|product)\b/i, 'product'],
+  [/\b(data\s+(scientist|analyst|engineer|engineering)|machine\s+learning|\bml\b|analytics)\b/i, 'data'],
+  [/\b(software|engineer|engineering|developer|devops|\bsre\b|infrastructure|platform|\bqa\b)\b/i, 'engineering'],
+  [/\b(account\s+(executive|manager)|sales|business\s+development|\bbdr\b|\bsdr\b|revenue|quota)\b/i, 'sales'],
+  [/\b(marketing|brand|demand\s+gen|growth|content|\bseo\b|communications|\bpr\b)\b/i, 'marketing'],
+  [/\b(finance|financial|accounting|controller|treasury|fp&a|audit)\b/i, 'finance'],
+  [/\b(legal|counsel|compliance|paralegal)\b/i, 'legal'],
+  [/\b(recruit\w*|talent|people\s+ops|human\s+resources|hr)\b/i, 'hr'],
+  [/\b(customer\s+(success|support)|support|service\s+desk)\b/i, 'support'],
+  [/\b(operations|\bops\b|supply\s+chain|logistics|procurement)\b/i, 'operations'],
+];
+
+// ---------------------------------------------------------------------------
+// Cohorts — company_cohort, only on an explicit marker.
+// ---------------------------------------------------------------------------
+
+export const FOUNDING_TEAM_SIZE_HINT = 10;
+export const INTERNSHIP_SIZE_HINT = 40;
+export const CLASS_OF_SIZE_HINT = 50;
+export const ROTATIONAL_PROGRAM_SIZE_HINT = 40;
+
+const FOUNDING_TEAM_RE = /\bfounding\s+(?:engineer|member)\b|\bemployee\s*#\s*\d+\b|\bfirst\s+\d+\s+employees\b/i;
+const INTERN_RE = /\b(intern(?:ship)?|co-?op)\b/i;
+const CLASS_OF_RE = /\bclass\s+of\s+(\d{4})\b/i;
+
+/** Named rotational/graduate programmes, matched to a canonical display label. */
+const ROTATIONAL_LABELS: Array<[RegExp, string]> = [
+  [/\bapm\b/i, 'APM'],
+  [/\brpm\b/i, 'RPM'],
+  [/\banalyst\s+program\b/i, 'Analyst Program'],
+  [/\bgraduate\s+scheme\b/i, 'Graduate Scheme'],
+  [/\bgraduate\s+program\b/i, 'Graduate Program'],
+  [/\brotational(?:\s+program)?\b/i, 'Rotational Program'],
+  [/\bassociate\s+program\b/i, 'Associate Program'],
+  [/\bmanagement\s+trainee\b/i, 'Management Trainee'],
+  [/\bleadership\s+development\s+program\b/i, 'Leadership Development Program'],
+];
+
+const YEAR_RE = /\b(19|20)\d{2}\b/;
+
+function extractYear(s: string): number | null {
+  const m = YEAR_RE.exec(s);
+  return m ? Number(m[0]) : null;
+}
+
+type Narrower = NonNullable<RoleFacts['narrower']>;
+
+function matchCohort(roleRaw: string): Narrower | null {
+  if (FOUNDING_TEAM_RE.test(roleRaw)) {
+    return { kind: 'company_cohort', label: 'Founding Team', sizeHint: FOUNDING_TEAM_SIZE_HINT, sizeBasis: 'title_cohort' };
+  }
+
+  if (INTERN_RE.test(roleRaw)) {
+    const year = extractYear(roleRaw);
+    const label = year ? `Internship ${year}` : 'Internship';
+    return { kind: 'company_cohort', label, sizeHint: INTERNSHIP_SIZE_HINT, sizeBasis: 'title_cohort' };
+  }
+
+  const classOf = CLASS_OF_RE.exec(roleRaw);
+  if (classOf) {
+    return { kind: 'company_cohort', label: `Class of ${classOf[1]}`, sizeHint: CLASS_OF_SIZE_HINT, sizeBasis: 'title_cohort' };
+  }
+
+  for (const [re, base] of ROTATIONAL_LABELS) {
+    if (re.test(roleRaw)) {
+      const year = extractYear(roleRaw);
+      const label = year ? `${base} ${year}` : base;
+      return { kind: 'company_cohort', label, sizeHint: ROTATIONAL_PROGRAM_SIZE_HINT, sizeBasis: 'title_cohort' };
+    }
+  }
+
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Units — company_unit, for structural tails that are not a cohort marker
+// and not a location.
+// ---------------------------------------------------------------------------
+
+/** Exact (case-insensitive) segment matches. Common cities, regions, countries, plus remote/hybrid. */
+const LOCATION_SET = new Set<string>([
+  // cities
+  'mumbai', 'bengaluru', 'bangalore', 'delhi', 'pune', 'chennai', 'hyderabad',
+  'london', 'new york', 'nyc', 'sf', 'san francisco', 'singapore', 'dubai',
+  'berlin', 'paris', 'tokyo', 'sydney', 'toronto', 'austin', 'seattle',
+  'boston', 'chicago', 'amsterdam', 'dublin', 'los angeles',
+  // countries / regions
+  'india', 'uk', 'usa', 'us', 'united states', 'united kingdom', 'canada',
+  'germany', 'france', 'japan', 'australia', 'ireland', 'netherlands',
+  'emea', 'apac',
+  // work arrangement
+  'remote', 'hybrid',
+]);
+
+function isLocationSegment(segment: string): boolean {
+  return LOCATION_SET.has(segment.trim().toLowerCase());
+}
+
+/** True only when every non-blank comma-separated segment is a known location. */
+function isLocationOnly(tail: string): boolean {
+  const segments = tail.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+  if (segments.length === 0) return false;
+  return segments.every(isLocationSegment);
+}
+
+/** Drops location segments from a mixed tail, keeping whatever structural content remains. */
+function stripLocationSegments(tail: string): string {
+  const segments = tail.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+  return segments.filter((s) => !isLocationSegment(s)).join(', ');
+}
+
+const unclassifiedTails = new Set<string>();
+
+/** A comma or parenthetical tail seen but resolved to neither a unit nor a location. */
+function recordUnclassifiedTail(roleRaw: string): void {
+  unclassifiedTails.add(roleRaw);
+}
+
+/**
+ * Every comma/parenthetical tail the rules saw but could not classify as a
+ * unit or a location — e.g. an empty parenthetical or a trailing comma with
+ * nothing after it. Review these after a real index run to see what the
+ * conservative stance is costing us and to grow the pattern tables above.
+ */
+export function drainUnclassifiedTails(): string[] {
+  const out = [...unclassifiedTails];
+  unclassifiedTails.clear();
+  return out;
+}
+
+function matchUnit(roleRaw: string): Narrower | null {
+  const candidates: string[] = [];
+
+  const paren = /\(([^)]*)\)/.exec(roleRaw);
+  if (paren) candidates.push(paren[1]!);
+
+  const commaIdx = roleRaw.indexOf(',');
+  if (commaIdx >= 0) {
+    // Strip any parenthetical embedded in the comma tail; it was already
+    // considered as its own candidate above.
+    candidates.push(roleRaw.slice(commaIdx + 1).replace(/\([^)]*\)/g, ''));
+  }
+
+  for (const raw of candidates) {
+    const cleaned = raw.trim();
+    if (!cleaned) {
+      recordUnclassifiedTail(roleRaw);
+      continue;
+    }
+    if (isLocationOnly(cleaned)) continue; // confidently a location: not narrower, not logged.
+
+    const label = stripLocationSegments(cleaned);
+    if (label) {
+      return { kind: 'company_unit', label, sizeHint: null, sizeBasis: 'kind_prior' };
+    }
+    // Non-empty tail that fully evaporated after filtering — shouldn't
+    // happen given isLocationOnly above, but stay conservative rather than
+    // assert a unit with an empty label.
+    recordUnclassifiedTail(roleRaw);
+  }
+
+  return null;
+}
+
+function extractNarrower(roleRaw: string): Narrower | null {
+  return matchCohort(roleRaw) ?? matchUnit(roleRaw);
+}
+
+// ---------------------------------------------------------------------------
+// Public rule entry point.
+// ---------------------------------------------------------------------------
+
+/** Deterministic, pure, free. Returns nulls rather than guesses when unsure. */
+export function ruleInferRole(roleRaw: string): RoleFacts {
+  const t = roleRaw.trim();
+
+  let seniority: Derived<Seniority> | null = null;
+  for (const [re, value] of SENIORITY_RULES) {
+    if (re.test(t)) { seniority = { value, confidence: 0.92 }; break; }
+  }
+
+  let fn: Derived<Function_> | null = null;
+  for (const [re, value] of FUNCTION_RULES) {
+    if (re.test(t)) { fn = { value, confidence: 0.9 }; break; }
+  }
+
+  // A recognised function with no seniority marker at all is an individual contributor.
+  if (!seniority && fn) seniority = { value: 'ic', confidence: 0.75 };
+
+  const narrower = extractNarrower(t);
+
+  return { function: fn, seniority, narrower };
+}
+
+// ---------------------------------------------------------------------------
+// LLM fallback for whatever the rules could not classify.
+// ---------------------------------------------------------------------------
+
+const SYSTEM = `You classify job-role strings into a fixed taxonomy.
+
+function: one of ${FUNCTIONS.join(', ')}
+seniority: one of ic, senior_ic, lead, manager, director, vp, cxo, founder
+cohortLabel: the name of a dated hiring cohort or rotational programme the
+role string explicitly names (e.g. "APM 2018", "Founding Team"), or null.
+A standing team, department, or division is NOT a cohort — return null for
+those; do not guess narrower structure that isn't explicitly named.
+
+Rules:
+- Return one result per input index. Omit an index entirely if you cannot
+  classify anything for it. Never guess.
+- Do not report a headcount or size for any entry — none is accepted.
+- confidence is your own certainty in [0,1], applied to every field you fill in.
+- Output only what the schema allows.`;
+
+const ResultSchema = z.object({
+  results: z.array(
+    z.object({
+      index: z.number().int().nonnegative(),
+      function: z.string().nullable(),
+      seniority: z.string().nullable(),
+      cohortLabel: z.string().nullable(),
+      confidence: z.number().min(0).max(1),
+    }),
+  ),
+});
+
+const JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    results: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          index: { type: 'integer' },
+          function: { type: ['string', 'null'] },
+          seniority: { type: ['string', 'null'] },
+          cohortLabel: { type: ['string', 'null'] },
+          confidence: { type: 'number' },
+        },
+        required: ['index', 'function', 'seniority', 'cohortLabel', 'confidence'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['results'],
+  additionalProperties: false,
+};
+
+const VALID_FUNCTION = new Set<string>(FUNCTIONS);
+const VALID_SENIORITY = new Set<string>(['ic', 'senior_ic', 'lead', 'manager', 'director', 'vp', 'cxo', 'founder']);
+
+/**
+ * Rules first, model only for the residue: entries where the rules could not
+ * pin down a `function` or a `seniority`. Order is preserved, batches are
+ * `ROLE_BATCH` entries, and anything the model declines to classify — or
+ * proposes outside the fixed taxonomy — stays null rather than being
+ * invented. The model may add a `function`, a `seniority`, or a cohort
+ * label; it is never asked for and cannot supply a size, because an
+ * unverifiable headcount guess is exactly what must not drive `sizeEst`.
+ */
+export async function inferRoles(
+  items: Array<{ roleRaw: string; entityNameRaw: string; description?: string | null }>,
+  llm: LlmClient,
+): Promise<RoleFacts[]> {
+  if (items.length === 0) return [];
+
+  const out: RoleFacts[] = items.map((i) => ruleInferRole(i.roleRaw));
+
+  const gaps: number[] = [];
+  out.forEach((f, i) => { if (!f.function || !f.seniority) gaps.push(i); });
+  if (gaps.length === 0) return out;
+
+  for (let start = 0; start < gaps.length; start += ROLE_BATCH) {
+    const batch = gaps.slice(start, start + ROLE_BATCH);
+    const user = batch
+      .map((gi, local) => {
+        const it = items[gi]!;
+        const desc = it.description ? ` | context: ${it.description.slice(0, 200)}` : '';
+        return `${local}. role: ${it.roleRaw} | entity: ${it.entityNameRaw}${desc}`;
+      })
+      .join('\n');
+
+    const parsed = await llm.structured({
+      system: SYSTEM,
+      user,
+      schemaName: 'RoleFactsBatch',
+      schema: JSON_SCHEMA,
+      validate: (v) => ResultSchema.parse(v),
+    });
+
+    for (const r of parsed.results) {
+      const gi = batch[r.index];
+      if (gi === undefined) continue;
+      const target = out[gi]!;
+
+      if (!target.function && r.function && VALID_FUNCTION.has(r.function)) {
+        target.function = { value: r.function as Function_, confidence: r.confidence };
+      }
+      if (!target.seniority && r.seniority && VALID_SENIORITY.has(r.seniority)) {
+        target.seniority = { value: r.seniority as Seniority, confidence: r.confidence };
+      }
+      if (!target.narrower && r.cohortLabel) {
+        // The model names a cohort but supplies no size: leave sizeHint null
+        // and mark the basis as a kind prior rather than a verified cohort
+        // size, so unitsize.ts (not an unverifiable model guess) sets sizeEst.
+        target.narrower = { kind: 'company_cohort', label: r.cohortLabel, sizeHint: null, sizeBasis: 'kind_prior' };
+      }
+    }
+  }
+
+  return out;
+}
