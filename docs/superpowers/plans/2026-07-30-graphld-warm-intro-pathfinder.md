@@ -506,6 +506,446 @@ git commit -m "feat: scaffold project, canonical types, purity guard"
 
 ---
 
+## Task 1a: Migrate types to the entity-affiliation model
+
+Task 1 shipped per-category types (`Stint`, `Education`, and an `Edge` union keyed on
+`coworker | education | internal`). The design has since unified every shared history into
+one shape — see spec §5 and §7. This task migrates the types before any consumer is built
+against the old ones.
+
+**The change in one sentence:** a job, a degree, a YC batch, a military unit and a shared
+patent are all *an affiliation to an entity over a time window*, and the only thing that
+distinguishes them for scoring is how many people were in that entity.
+
+**Files:**
+- Modify: `src/types.ts` (replace `Stint`, `Education`, `EdgeKind`, `EdgeEvidence`; add
+  `Entity`, `Affiliation`, `EntityKind`, `ArtifactKind`, `SizeBasis`, `Recommendation`)
+- Modify: `tests/types.test.ts`
+- Modify: `tests/purity.test.ts` (close two verified bypasses)
+- Test: both of the above
+
+**Interfaces:**
+- Consumes: nothing
+- Produces: the canonical types every later task imports. `Function_`, `Seniority`,
+  `YearMonth`, `Endpoint`, `Interval`, `Derived<T>`, `Location_`, `Overlap`, `Path`,
+  `Side`, `ProviderName`, `SourceRef`, `FUNCTIONS`, `SENIORITY_TIERS`, `seniorityTier`,
+  `knownAt`, `currentEnd`, `unknownEndpoint` all keep their Task 1 definitions unchanged.
+  `DegreeLevel` is removed — degree level is now expressed as a `program` entity, not a
+  field.
+
+- [ ] **Step 1: Write the failing tests**
+
+Replace the whole of `tests/types.test.ts`:
+
+```ts
+import { describe, it, expect } from 'vitest';
+import {
+  knownAt, currentEnd, unknownEndpoint, seniorityTier, SENIORITY_TIERS, ENTITY_KINDS,
+  type Interval, type Person, type Affiliation, type Entity, type Recommendation,
+} from '../src/types.js';
+
+describe('endpoint constructors', () => {
+  it('builds a known endpoint from year and month', () => {
+    expect(knownAt(2018, 3)).toEqual({ kind: 'known', at: { year: 2018, month: 3 } });
+  });
+
+  it('builds a known endpoint from year alone', () => {
+    expect(knownAt(2018)).toEqual({ kind: 'known', at: { year: 2018 } });
+  });
+
+  it('exposes singleton current and unknown endpoints', () => {
+    expect(currentEnd).toEqual({ kind: 'current' });
+    expect(unknownEndpoint).toEqual({ kind: 'unknown' });
+  });
+
+  it('composes an interval with mixed endpoint kinds', () => {
+    const i: Interval = { start: knownAt(2018, 1), end: unknownEndpoint };
+    expect(i.start.kind).toBe('known');
+    expect(i.end.kind).toBe('unknown');
+  });
+});
+
+describe('seniorityTier', () => {
+  it('orders the ladder low to high', () => {
+    expect(seniorityTier('ic')).toBeLessThan(seniorityTier('manager'));
+    expect(seniorityTier('manager')).toBeLessThan(seniorityTier('vp'));
+    expect(seniorityTier('vp')).toBeLessThan(seniorityTier('cxo'));
+  });
+
+  it('treats founder as cxo tier, since it is off the ladder', () => {
+    expect(seniorityTier('founder')).toBe(seniorityTier('cxo'));
+  });
+
+  it('returns a valid index for every ladder member', () => {
+    for (const s of SENIORITY_TIERS) {
+      expect(seniorityTier(s)).toBeGreaterThanOrEqual(0);
+      expect(seniorityTier(s)).toBeLessThan(SENIORITY_TIERS.length);
+    }
+  });
+});
+
+describe('ENTITY_KINDS', () => {
+  it('contains every kind the scorer needs a base rate for', () => {
+    for (const k of [
+      'company', 'company_unit', 'company_cohort', 'school', 'program',
+      'accelerator_batch', 'fellowship', 'military_unit', 'organization', 'artifact',
+    ]) {
+      expect(ENTITY_KINDS).toContain(k);
+    }
+  });
+
+  it('has no duplicates', () => {
+    expect(new Set(ENTITY_KINDS).size).toBe(ENTITY_KINDS.length);
+  });
+});
+
+describe('Affiliation', () => {
+  it('accepts a company affiliation with a derived unit size', () => {
+    const a: Affiliation = {
+      entityId: 'org:stripe',
+      entityKind: 'company',
+      entityNameRaw: 'Stripe',
+      roleRaw: 'Senior Engineer',
+      function: { value: 'engineering', confidence: 0.9 },
+      seniority: { value: 'senior_ic', confidence: 0.9 },
+      location: { city: 'San Francisco', region: null, country: 'US' },
+      sizeEst: 45,
+      sizeBasis: 'headcount_aged',
+      artifactKind: null,
+      interval: { start: knownAt(2018, 1), end: knownAt(2020, 3) },
+    };
+    expect(a.entityKind).toBe('company');
+    expect(a.sizeBasis).toBe('headcount_aged');
+  });
+
+  it('accepts a cohort affiliation whose size came from the role string', () => {
+    const a: Affiliation = {
+      entityId: 'cohort:org:google|apm-2017',
+      entityKind: 'company_cohort',
+      entityNameRaw: 'Google APM 2017',
+      roleRaw: 'Associate Product Manager',
+      function: { value: 'product', confidence: 0.9 },
+      seniority: { value: 'ic', confidence: 0.8 },
+      location: null,
+      sizeEst: 40,
+      sizeBasis: 'title_cohort',
+      artifactKind: null,
+      interval: { start: knownAt(2017, 7), end: knownAt(2019, 7) },
+    };
+    expect(a.sizeBasis).toBe('title_cohort');
+  });
+
+  it('accepts an artifact affiliation carrying its artifact kind', () => {
+    const a: Affiliation = {
+      entityId: 'artifact:patent:US1234567',
+      entityKind: 'artifact',
+      entityNameRaw: 'Method for distributed ledger reconciliation',
+      roleRaw: 'co-inventor',
+      function: null,
+      seniority: null,
+      location: null,
+      sizeEst: 3,
+      sizeBasis: 'provider',
+      artifactKind: 'patent',
+      interval: { start: knownAt(2021), end: knownAt(2021) },
+    };
+    expect(a.artifactKind).toBe('patent');
+  });
+});
+
+describe('Entity', () => {
+  it('links a narrower entity to its parent', () => {
+    const e: Entity = {
+      id: 'unit:org:hsbc|global-markets-technology',
+      kind: 'company_unit',
+      name: 'Global Markets Technology',
+      domain: null,
+      headcountCurrent: null,
+      parentEntityId: 'org:domain:hsbc.com',
+      aliases: [],
+    };
+    expect(e.parentEntityId).toBe('org:domain:hsbc.com');
+  });
+});
+
+describe('Person', () => {
+  it('accepts a person with affiliations and recommendations', () => {
+    const rec: Recommendation = {
+      counterpartySlug: 'sarah-chen-3',
+      direction: 'written',
+      entityId: 'org:stripe',
+      textPresent: true,
+    };
+    const p: Person = {
+      id: 'slug:jane-doe',
+      linkedinId: null,
+      linkedinSlug: 'jane-doe',
+      linkedinUrlRaw: 'https://www.linkedin.com/in/jane-doe/',
+      name: 'Jane Doe',
+      side: 'internal',
+      sources: [],
+      fetchedAt: '2026-07-30T00:00:00.000Z',
+      possibleDuplicate: null,
+      affiliations: [],
+      recommendations: [rec],
+    };
+    expect(p.recommendations[0]!.direction).toBe('written');
+    expect(p.affiliations).toEqual([]);
+  });
+});
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `npx vitest run tests/types.test.ts`
+Expected: FAIL — `ENTITY_KINDS`, `Affiliation`, `Entity`, `Recommendation` do not exist.
+
+- [ ] **Step 3: Edit `src/types.ts`**
+
+Keep `Function_`, `FUNCTIONS`, `Seniority`, `SENIORITY_TIERS`, `seniorityTier`, `YearMonth`,
+`Endpoint`, `currentEnd`, `unknownEndpoint`, `knownAt`, `Interval`, `Derived`, `Location_`,
+`Side`, `ProviderName`, `SourceRef`, `Overlap`, `Path` exactly as Task 1 wrote them.
+
+**Delete** `DegreeLevel`, `Stint`, `Education`, and the existing `EdgeKind` / `EdgeEvidence`
+/ `Edge` definitions. Replace with:
+
+```ts
+/**
+ * Every shared history is an affiliation to an entity over a time window. What
+ * separates a company from an MBA cohort is one number — how many people were in
+ * it — so there is one shape here, not one per category. Adding a kind means
+ * adding a base rate and an extractor, never a new type or a new scorer.
+ */
+export type EntityKind =
+  | 'company'
+  | 'company_unit'
+  | 'company_cohort'
+  | 'school'
+  | 'program'
+  | 'accelerator_batch'
+  | 'fellowship'
+  | 'military_unit'
+  | 'organization'
+  | 'artifact';
+
+export const ENTITY_KINDS: readonly EntityKind[] = [
+  'company', 'company_unit', 'company_cohort', 'school', 'program',
+  'accelerator_batch', 'fellowship', 'military_unit', 'organization', 'artifact',
+];
+
+/** Artifacts are proof rather than inference, and score by override. */
+export type ArtifactKind = 'patent' | 'publication' | 'project';
+
+/**
+ * Where `sizeEst` came from. A size of 40 read off a rotational-programme label
+ * is a different kind of claim than 40 derived by ageing current headcount, and
+ * the evidence line should be able to say which.
+ */
+export type SizeBasis = 'provider' | 'title_cohort' | 'kind_prior' | 'headcount_aged';
+
+export interface Entity {
+  id: string;
+  kind: EntityKind;
+  name: string;
+  /** Companies only. */
+  domain: string | null;
+  /** Companies only; today's headcount, aged backwards when scoring old spans. */
+  headcountCurrent: number | null;
+  /** A unit, cohort, or programme belongs to its company or school. */
+  parentEntityId: string | null;
+  aliases: string[];
+}
+
+export interface Affiliation {
+  entityId: string;
+  entityKind: EntityKind;
+  entityNameRaw: string;
+  /** Job title, degree and field, batch label, rank, or board seat. */
+  roleRaw: string;
+  /** Meaningful for work kinds; null elsewhere. */
+  function: Derived<Function_> | null;
+  seniority: Derived<Seniority> | null;
+  location: Location_ | null;
+  /** People in this entity at this time. The discriminating term in scoring. */
+  sizeEst: number | null;
+  sizeBasis: SizeBasis | null;
+  /** Set only when entityKind is 'artifact'. */
+  artifactKind: ArtifactKind | null;
+  interval: Interval;
+}
+
+/**
+ * A pair signal, not an affiliation. A written recommendation is a confirmed
+ * strong tie, but it modulates an existing path rather than creating one — see
+ * spec §7.3.
+ */
+export interface Recommendation {
+  counterpartySlug: string;
+  direction: 'written' | 'received';
+  /** The shared employer at the time, when the recommendation states one. */
+  entityId: string | null;
+  /** We record that text exists; we never store the body. */
+  textPresent: boolean;
+}
+
+export interface Person {
+  id: string;
+  linkedinId: string | null;
+  linkedinSlug: string | null;
+  linkedinUrlRaw: string | null;
+  name: string;
+  side: Side;
+  sources: SourceRef[];
+  fetchedAt: string;
+  possibleDuplicate: string | null;
+  affiliations: Affiliation[];
+  recommendations: Recommendation[];
+}
+
+export type EdgeKind = 'entity' | 'artifact' | 'colleague';
+
+export type EdgeEvidence =
+  | {
+      kind: 'entity';
+      entityId: string;
+      entityName: string;
+      entityKind: EntityKind;
+      sizeEst: number | null;
+      sizeBasis: SizeBasis | null;
+      city: string | null;
+      /** Months of intersection; 0 for a sequential (non-overlapping) pair. */
+      months: number;
+      /** Months of separation; 0 when the affiliations overlap. */
+      gapMonths: number;
+      intervalConfidence: number;
+      fromRole: string;
+      toRole: string;
+      fromYear: number | null;
+      toYear: number | null;
+    }
+  | {
+      kind: 'artifact';
+      entityId: string;
+      entityName: string;
+      artifactKind: ArtifactKind;
+      year: number | null;
+    }
+  | {
+      kind: 'colleague';
+      entityId: string;
+      entityName: string;
+      headcount: number | null;
+      fromRole: string;
+      toRole: string;
+      rosterFetchedAt: string;
+      stale: boolean;
+    };
+
+export interface Edge {
+  kind: EdgeKind;
+  fromPersonId: string;
+  toPersonId: string;
+  probability: number;
+  /** Named multiplier → applied value. Logged verbatim on every prediction. */
+  factors: Record<string, number>;
+  evidence: EdgeEvidence;
+  /**
+   * Additional independent overlaps between the same pair, folded into
+   * `probability` by noisy-OR. Each entry keeps its standalone probability and
+   * evidence for rendering.
+   */
+  corroborating?: Edge[];
+}
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `npx vitest run tests/types.test.ts`
+Expected: PASS, all cases.
+
+- [ ] **Step 5: Close the two purity-guard bypasses**
+
+The Task 1 guard misses dynamic `import()` of a provider and bracket-notation environment
+access; both were verified reachable. Replace the `FORBIDDEN` array in
+`tests/purity.test.ts`:
+
+```ts
+const FORBIDDEN: Array<{ pattern: RegExp; why: string }> = [
+  { pattern: /from\s+['"].*providers\//, why: 'imports the network side' },
+  { pattern: /\bimport\s*\(\s*['"].*providers\//, why: 'dynamically imports the network side' },
+  { pattern: /\bfetch\s*\(/, why: 'performs network I/O' },
+  { pattern: /process\s*(\.\s*env\b|\[\s*['"]env)/, why: 'reads environment' },
+  { pattern: /\bDate\.now\s*\(/, why: 'reads the clock; accept an injected `now` instead' },
+  { pattern: /new\s+Date\s*\(\s*\)/, why: 'reads the clock; accept an injected `now` instead' },
+];
+```
+
+- [ ] **Step 6: Prove the guard actually fires**
+
+A guard that only ever passes is not evidence. Add this test to `tests/purity.test.ts`,
+after the existing `describe` block:
+
+```ts
+describe('the purity guard itself', () => {
+  const cases: Array<{ label: string; src: string }> = [
+    { label: 'static provider import', src: `import { x } from '../providers/apollo.js';` },
+    { label: 'dynamic provider import', src: `const m = await import('../providers/apollo.js');` },
+    { label: 'fetch call', src: `await fetch('https://example.com');` },
+    { label: 'dot env access', src: `const k = process.env.SECRET;` },
+    { label: 'bracket env access', src: `const k = (process as any)['env']['SECRET'];` },
+    { label: 'Date.now', src: `const t = Date.now();` },
+    { label: 'argless new Date', src: `const d = new Date();` },
+  ];
+
+  it.each(cases)('flags $label', ({ src }) => {
+    expect(FORBIDDEN.some((f) => f.pattern.test(src))).toBe(true);
+  });
+
+  it('permits an injected now and a dated Date construction', () => {
+    const ok = `function f(now: YearMonth) { return new Date('2026-07-30').getTime(); }`;
+    expect(FORBIDDEN.some((f) => f.pattern.test(ok))).toBe(false);
+  });
+
+  it('permits importing a sibling pure module', () => {
+    const ok = `import { overlapMonths } from '../interval.js';`;
+    expect(FORBIDDEN.some((f) => f.pattern.test(ok))).toBe(false);
+  });
+});
+```
+
+Export `FORBIDDEN` from the test module so the new block can reach it — change
+`const FORBIDDEN` to `export const FORBIDDEN`.
+
+- [ ] **Step 7: Run the purity tests**
+
+Run: `npx vitest run tests/purity.test.ts`
+Expected: PASS. Nine assertions, and they now demonstrate the guard fires on each forbidden
+construct rather than merely passing on an empty directory tree.
+
+- [ ] **Step 8: Run the full suite and typecheck**
+
+Run: `npm test && npx tsc --noEmit`
+Expected: both pass. `src/interval.ts` from Task 2 imports only `Endpoint`, `Interval`,
+`Overlap`, and `YearMonth`, none of which changed, so it is unaffected.
+
+- [ ] **Step 9: Commit**
+
+```bash
+git add src/types.ts tests/types.test.ts tests/purity.test.ts
+git commit -m "refactor: unify per-category types into the entity-affiliation model
+
+Stint and Education collapse into Affiliation, pointing at an Entity carrying a
+kind and a size estimate. The Edge union re-keys on entity/artifact/colleague.
+Adds Recommendation as a pair signal. Removes DegreeLevel — degree level is now
+a 'program' entity rather than a field.
+
+Also closes two verified purity-guard bypasses: dynamic import() of a provider,
+and bracket-notation process['env'] access. Adds tests proving the guard fires
+on each forbidden construct."
+```
+
+---
+
 ## Task 2: Interval math and overlap with confidence
 
 The highest-risk module in the project. An invented end date manufactures a multi-year overlap and puts a fabricated path at rank 1, so every unknown must degrade confidence rather than become a number silently.
