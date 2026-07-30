@@ -44,7 +44,7 @@
 |---|---|
 | `src/types.ts` | Canonical `Person`, `Stint`, `Education`, `Interval`, `Org`, `Edge`, `Path`, enums |
 | `src/interval.ts` | Interval math and overlap with confidence. Highest-risk module |
-| `src/orgs.ts` | Canonical org and school identity: name normalization, alias dictionary |
+| `src/entities.ts` | Canonical entity identity for every kind: name normalization, kind-prefixed ids, parent/child ids, alias dictionary |
 | `src/identity.ts` | LinkedIn URL canonicalization; person identity resolution |
 
 **Network side**
@@ -602,7 +602,7 @@ describe('ENTITY_KINDS', () => {
 describe('Affiliation', () => {
   it('accepts a company affiliation with a derived unit size', () => {
     const a: Affiliation = {
-      entityId: 'org:stripe',
+      entityId: 'company:stripe',
       entityKind: 'company',
       entityNameRaw: 'Stripe',
       roleRaw: 'Senior Engineer',
@@ -620,7 +620,7 @@ describe('Affiliation', () => {
 
   it('accepts a cohort affiliation whose size came from the role string', () => {
     const a: Affiliation = {
-      entityId: 'cohort:org:google|apm-2017',
+      entityId: 'cohort:company:google|apm-2017',
       entityKind: 'company_cohort',
       entityNameRaw: 'Google APM 2017',
       roleRaw: 'Associate Product Manager',
@@ -656,15 +656,15 @@ describe('Affiliation', () => {
 describe('Entity', () => {
   it('links a narrower entity to its parent', () => {
     const e: Entity = {
-      id: 'unit:org:hsbc|global-markets-technology',
+      id: 'unit:company:hsbc|global-markets-technology',
       kind: 'company_unit',
       name: 'Global Markets Technology',
       domain: null,
       headcountCurrent: null,
-      parentEntityId: 'org:domain:hsbc.com',
+      parentEntityId: 'company:domain:hsbc.com',
       aliases: [],
     };
-    expect(e.parentEntityId).toBe('org:domain:hsbc.com');
+    expect(e.parentEntityId).toBe('company:domain:hsbc.com');
   });
 });
 
@@ -673,7 +673,7 @@ describe('Person', () => {
     const rec: Recommendation = {
       counterpartySlug: 'sarah-chen-3',
       direction: 'written',
-      entityId: 'org:stripe',
+      entityId: 'company:stripe',
       textPresent: true,
     };
     const p: Person = {
@@ -1384,130 +1384,243 @@ git commit -m "feat: interval overlap with explicit unknown-endpoint confidence 
 
 ---
 
-## Task 3: Canonical org and school identity
+## Task 3: Canonical entity identity
 
-A silent failure here looks exactly like "the product does not work": if `Google` and `Google LLC` do not collapse, the join returns nothing.
+A silent failure here looks exactly like "the product does not work": if `Google` and
+`Google LLC` do not collapse to one id, the join returns nothing and the conclusion is that
+there are no paths.
+
+Every entity kind resolves through one function. Ids are kind-prefixed, so a company and a
+school that share a name can never collide, and a narrower entity carries its parent's id so
+that `HSBC` and `HSBC / Global Markets Technology` are visibly related without being equal.
 
 **Files:**
-- Create: `src/orgs.ts`, `data/org-aliases.json`, `data/school-aliases.json`
-- Test: `tests/orgs.test.ts`
+- Create: `src/entities.ts`, `data/org-aliases.json`, `data/school-aliases.json`
+- Test: `tests/entities.test.ts`
 
 **Interfaces:**
-- Consumes: nothing from earlier tasks
+- Consumes: `EntityKind` from `src/types.ts`
 - Produces:
-  - `normalizeOrgName(raw: string): string`
-  - `resolveOrgId(input: { name: string; domain?: string | null }, aliases: AliasMap): string`
-  - `resolveSchoolId(name: string, aliases: AliasMap): string`
-  - `loadAliases(path: string): AliasMap`
   - `type AliasMap = Record<string, string>` — normalized alias → canonical id
-  - `recordUnresolved(name: string): void` and `drainUnresolved(): string[]` — collect names that fell through to name-hashing, for review
+  - `normalizeEntityName(raw: string): string` — lowercase, strip punctuation and trailing
+    legal suffixes, collapse whitespace
+  - `resolveEntityId(kind: EntityKind, input: { name: string; domain?: string | null }, aliases: AliasMap): string`
+  - `childEntityId(parentId: string, kind: EntityKind, label: string): string` — the id of a
+    unit, cohort, or programme inside a company or school
+  - `parentOf(entityId: string): string | null` — inverse of `childEntityId`
+  - `loadAliases(path: string): AliasMap`
+  - `recordUnresolved(name: string): void`, `drainUnresolved(): string[]`
+
+**Id shapes.** Fixed, because they end up in the store and in cache keys:
+
+| Case | Id |
+|---|---|
+| Company with a domain | `company:domain:stripe.com` |
+| Company via alias | `company:google` |
+| Company by name only | `company:name:tiny startup` |
+| School via alias | `school:mit` |
+| Any other kind by name | `fellowship:name:thiel fellowship` |
+| Child entity | `<kind>:<parentId>|<normalized label>` |
+
+Note `resolveEntityId` returns the alias value verbatim when the alias map supplies one, so
+the seed files below must contain fully-formed prefixed ids.
 
 - [ ] **Step 1: Write the failing tests**
 
-`tests/orgs.test.ts`:
+`tests/entities.test.ts`:
 
 ```ts
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
-  normalizeOrgName,
-  resolveOrgId,
-  resolveSchoolId,
+  normalizeEntityName,
+  resolveEntityId,
+  childEntityId,
+  parentOf,
   drainUnresolved,
   type AliasMap,
-} from '../src/orgs.js';
+} from '../src/entities.js';
 
 const ALIASES: AliasMap = {
-  'google': 'org:google',
-  'alphabet': 'org:google',
-  'stripe': 'org:stripe',
-};
-
-const SCHOOLS: AliasMap = {
+  'google': 'company:google',
+  'alphabet': 'company:google',
+  'stripe': 'company:stripe',
   'mit': 'school:mit',
   'massachusetts institute of technology': 'school:mit',
 };
 
-describe('normalizeOrgName', () => {
+describe('normalizeEntityName', () => {
   it('lowercases and trims', () => {
-    expect(normalizeOrgName('  Stripe  ')).toBe('stripe');
+    expect(normalizeEntityName('  Stripe  ')).toBe('stripe');
   });
 
   it('strips legal suffixes', () => {
-    expect(normalizeOrgName('Google LLC')).toBe('google');
-    expect(normalizeOrgName('Acme Inc.')).toBe('acme');
-    expect(normalizeOrgName('Foo Corp')).toBe('foo');
-    expect(normalizeOrgName('Bar Ltd')).toBe('bar');
-    expect(normalizeOrgName('Baz Limited')).toBe('baz');
-    expect(normalizeOrgName('Qux GmbH')).toBe('qux');
-    expect(normalizeOrgName('Zed Pvt Ltd')).toBe('zed');
-    expect(normalizeOrgName('Quux Private Limited')).toBe('quux');
+    expect(normalizeEntityName('Google LLC')).toBe('google');
+    expect(normalizeEntityName('Acme Inc.')).toBe('acme');
+    expect(normalizeEntityName('Foo Corp')).toBe('foo');
+    expect(normalizeEntityName('Bar Ltd')).toBe('bar');
+    expect(normalizeEntityName('Baz Limited')).toBe('baz');
+    expect(normalizeEntityName('Qux GmbH')).toBe('qux');
+    expect(normalizeEntityName('Zed Pvt Ltd')).toBe('zed');
+    expect(normalizeEntityName('Quux Private Limited')).toBe('quux');
   });
 
   it('strips punctuation and collapses whitespace', () => {
-    expect(normalizeOrgName('J.P. Morgan   Chase & Co.')).toBe('jp morgan chase co');
+    expect(normalizeEntityName('J.P. Morgan   Chase & Co.')).toBe('jp morgan chase co');
   });
 
   it('does not strip a suffix word that is part of the name', () => {
-    expect(normalizeOrgName('Incorporated Research')).toBe('incorporated research');
+    expect(normalizeEntityName('Incorporated Research')).toBe('incorporated research');
+  });
+
+  it('leaves a non-company name untouched apart from casing', () => {
+    expect(normalizeEntityName('Thiel Fellowship')).toBe('thiel fellowship');
+    expect(normalizeEntityName('YC W19')).toBe('yc w19');
   });
 });
 
-describe('resolveOrgId', () => {
+describe('resolveEntityId — companies', () => {
   beforeEach(() => { drainUnresolved(); });
 
   it('prefers domain when present', () => {
-    expect(resolveOrgId({ name: 'Whatever Holdings', domain: 'stripe.com' }, ALIASES))
-      .toBe('org:domain:stripe.com');
+    expect(resolveEntityId('company', { name: 'Whatever Holdings', domain: 'stripe.com' }, ALIASES))
+      .toBe('company:domain:stripe.com');
   });
 
   it('normalises the domain', () => {
-    expect(resolveOrgId({ name: 'x', domain: 'WWW.Stripe.com/' }, ALIASES))
-      .toBe('org:domain:stripe.com');
+    expect(resolveEntityId('company', { name: 'x', domain: 'WWW.Stripe.com/' }, ALIASES))
+      .toBe('company:domain:stripe.com');
   });
 
   it('falls back to the alias map', () => {
-    expect(resolveOrgId({ name: 'Google LLC' }, ALIASES)).toBe('org:google');
-    expect(resolveOrgId({ name: 'Alphabet' }, ALIASES)).toBe('org:google');
+    expect(resolveEntityId('company', { name: 'Google LLC' }, ALIASES)).toBe('company:google');
+    expect(resolveEntityId('company', { name: 'Alphabet' }, ALIASES)).toBe('company:google');
   });
 
   it('collapses variants of the same aliased name', () => {
-    expect(resolveOrgId({ name: 'Google Inc.' }, ALIASES))
-      .toBe(resolveOrgId({ name: 'google' }, ALIASES));
+    expect(resolveEntityId('company', { name: 'Google Inc.' }, ALIASES))
+      .toBe(resolveEntityId('company', { name: 'google' }, ALIASES));
   });
 
   it('falls back to a name-derived id and records the miss', () => {
-    const id = resolveOrgId({ name: 'Tiny Startup Pvt Ltd' }, ALIASES);
-    expect(id).toBe('org:name:tiny startup');
+    const id = resolveEntityId('company', { name: 'Tiny Startup Pvt Ltd' }, ALIASES);
+    expect(id).toBe('company:name:tiny startup');
     expect(drainUnresolved()).toContain('tiny startup');
   });
 
   it('does not collapse distinct companies with similar names', () => {
-    const a = resolveOrgId({ name: 'Delta Airlines' }, ALIASES);
-    const b = resolveOrgId({ name: 'Delta Dental' }, ALIASES);
+    const a = resolveEntityId('company', { name: 'Delta Airlines' }, ALIASES);
+    const b = resolveEntityId('company', { name: 'Delta Dental' }, ALIASES);
     expect(a).not.toBe(b);
   });
 });
 
-describe('resolveSchoolId', () => {
+describe('resolveEntityId — other kinds', () => {
+  beforeEach(() => { drainUnresolved(); });
+
   it('collapses a school abbreviation and its full name', () => {
-    expect(resolveSchoolId('MIT', SCHOOLS)).toBe(resolveSchoolId('Massachusetts Institute of Technology', SCHOOLS));
+    expect(resolveEntityId('school', { name: 'MIT' }, ALIASES))
+      .toBe(resolveEntityId('school', { name: 'Massachusetts Institute of Technology' }, ALIASES));
   });
 
-  it('falls back to a name-derived id', () => {
-    expect(resolveSchoolId('Local Polytechnic', SCHOOLS)).toBe('school:name:local polytechnic');
+  it('prefixes a name-derived id with the kind', () => {
+    expect(resolveEntityId('school', { name: 'Local Polytechnic' }, ALIASES))
+      .toBe('school:name:local polytechnic');
+    expect(resolveEntityId('fellowship', { name: 'Thiel Fellowship' }, ALIASES))
+      .toBe('fellowship:name:thiel fellowship');
+    expect(resolveEntityId('accelerator_batch', { name: 'YC W19' }, ALIASES))
+      .toBe('accelerator_batch:name:yc w19');
+    expect(resolveEntityId('military_unit', { name: '3 Para' }, ALIASES))
+      .toBe('military_unit:name:3 para');
+    expect(resolveEntityId('organization', { name: 'Red Cross' }, ALIASES))
+      .toBe('organization:name:red cross');
+  });
+
+  it('never collides a company and a school sharing a name', () => {
+    const co = resolveEntityId('company', { name: 'Ashoka' }, ALIASES);
+    const sc = resolveEntityId('school', { name: 'Ashoka' }, ALIASES);
+    expect(co).not.toBe(sc);
+  });
+
+  it('ignores an alias belonging to a different kind', () => {
+    // 'stripe' aliases to company:stripe. Asking for a school of that name must
+    // not return the company — one alias file serves every kind and is keyed by
+    // name alone, so an unguarded lookup would merge unrelated entities.
+    expect(resolveEntityId('school', { name: 'Stripe' }, ALIASES))
+      .toBe('school:name:stripe');
+  });
+
+  it('records a cross-kind alias miss so it can be reviewed', () => {
+    drainUnresolved();
+    resolveEntityId('school', { name: 'Stripe' }, ALIASES);
+    expect(drainUnresolved()).toContain('stripe');
+  });
+
+  it('ignores a domain for non-company kinds', () => {
+    expect(resolveEntityId('school', { name: 'MIT', domain: 'mit.edu' }, ALIASES))
+      .toBe('school:mit');
+  });
+});
+
+describe('childEntityId and parentOf', () => {
+  const parent = 'company:domain:hsbc.com';
+
+  it('composes a child id from parent, kind, and label', () => {
+    expect(childEntityId(parent, 'company_unit', 'Global Markets Technology'))
+      .toBe('company_unit:company:domain:hsbc.com|global markets technology');
+  });
+
+  it('normalises the label', () => {
+    expect(childEntityId(parent, 'company_unit', '  Global  Markets Technology!  '))
+      .toBe(childEntityId(parent, 'company_unit', 'Global Markets Technology'));
+  });
+
+  it('distinguishes a unit from a cohort with the same label', () => {
+    expect(childEntityId(parent, 'company_unit', 'APM 2017'))
+      .not.toBe(childEntityId(parent, 'company_cohort', 'APM 2017'));
+  });
+
+  it('distinguishes the same label under different parents', () => {
+    expect(childEntityId('company:google', 'company_cohort', 'APM 2017'))
+      .not.toBe(childEntityId('company:stripe', 'company_cohort', 'APM 2017'));
+  });
+
+  it('is not equal to its own parent', () => {
+    expect(childEntityId(parent, 'company_unit', 'Payments')).not.toBe(parent);
+  });
+
+  it('recovers the parent id', () => {
+    const child = childEntityId(parent, 'company_unit', 'Payments');
+    expect(parentOf(child)).toBe(parent);
+  });
+
+  it('recovers a parent whose own id contains colons', () => {
+    const child = childEntityId('company:domain:hsbc.com', 'company_cohort', 'Grad Scheme 2016');
+    expect(parentOf(child)).toBe('company:domain:hsbc.com');
+  });
+
+  it('returns null for a top-level entity id', () => {
+    expect(parentOf('company:domain:stripe.com')).toBeNull();
+    expect(parentOf('school:mit')).toBeNull();
+  });
+
+  it('builds a programme id under a school', () => {
+    const id = childEntityId('school:mit', 'program', 'MBA 2016');
+    expect(id).toBe('program:school:mit|mba 2016');
+    expect(parentOf(id)).toBe('school:mit');
   });
 });
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `npx vitest run tests/orgs.test.ts`
-Expected: FAIL — cannot resolve `../src/orgs.js`.
+Run: `npx vitest run tests/entities.test.ts`
+Expected: FAIL — cannot resolve `../src/entities.js`.
 
-- [ ] **Step 3: Write `src/orgs.ts`**
+- [ ] **Step 3: Write `src/entities.ts`**
 
 ```ts
 import { readFileSync } from 'node:fs';
+import type { EntityKind } from './types.js';
 
 export type AliasMap = Record<string, string>;
 
@@ -1523,7 +1636,7 @@ const LEGAL_SUFFIXES = [
   'holdings', 'group',
 ];
 
-export function normalizeOrgName(raw: string): string {
+export function normalizeEntityName(raw: string): string {
   let s = raw.toLowerCase().trim();
   s = s.replace(/[^a-z0-9\s]/g, ' ');
   s = s.replace(/\s+/g, ' ').trim();
@@ -1566,27 +1679,63 @@ export function drainUnresolved(): string[] {
   return out;
 }
 
-export function resolveOrgId(
+/** Separates a child entity's kind and parent id from its label. */
+const CHILD_SEP = '|';
+
+/**
+ * Canonical id for any entity kind. Ids are kind-prefixed so a company and a
+ * school sharing a name can never collide — conflating them would silently merge
+ * two unrelated entities and manufacture edges between strangers.
+ *
+ * For companies, resolution is domain, then alias, then normalized name. Domains
+ * are only consulted for companies: a school's web domain is not a reliable
+ * identity, and using one would split MIT from its own alias entry.
+ */
+export function resolveEntityId(
+  kind: EntityKind,
   input: { name: string; domain?: string | null },
   aliases: AliasMap,
 ): string {
-  if (input.domain) {
+  if (kind === 'company' && input.domain) {
     const d = normalizeDomain(input.domain);
-    if (d) return `org:domain:${d}`;
+    if (d) return `company:domain:${d}`;
   }
-  const norm = normalizeOrgName(input.name);
+  const norm = normalizeEntityName(input.name);
   const hit = aliases[norm];
-  if (hit) return hit;
+  // Alias values are fully-formed prefixed ids, returned verbatim — but only when
+  // the alias is for the kind being asked about. One alias file serves every kind
+  // and is keyed by name alone, so without this guard a school that happens to
+  // share a company's name would resolve to that company and manufacture edges
+  // between people who have nothing in common.
+  if (hit && hit.startsWith(`${kind}:`)) return hit;
   recordUnresolved(norm);
-  return `org:name:${norm}`;
+  return `${kind}:name:${norm}`;
 }
 
-export function resolveSchoolId(name: string, aliases: AliasMap): string {
-  const norm = normalizeOrgName(name);
-  const hit = aliases[norm];
-  if (hit) return hit;
-  recordUnresolved(norm);
-  return `school:name:${norm}`;
+/**
+ * Id for an entity nested inside another: a team inside a company, a rotational
+ * cohort inside a company, a degree programme inside a school.
+ *
+ * The kind is part of the id because a unit and a cohort can share a label —
+ * "APM 2017" could name either — and conflating a standing team with a dated
+ * intake would give both the wrong size.
+ */
+export function childEntityId(parentId: string, kind: EntityKind, label: string): string {
+  return `${kind}:${parentId}${CHILD_SEP}${normalizeEntityName(label)}`;
+}
+
+/**
+ * The parent id of a child entity, or null for a top-level one. The parent id
+ * contains colons of its own, so this strips only the leading kind prefix and
+ * everything from the separator onward.
+ */
+export function parentOf(entityId: string): string | null {
+  const sepIdx = entityId.indexOf(CHILD_SEP);
+  if (sepIdx < 0) return null;
+  const beforeSep = entityId.slice(0, sepIdx);
+  const firstColon = beforeSep.indexOf(':');
+  if (firstColon < 0) return null;
+  return beforeSep.slice(firstColon + 1);
 }
 
 export function loadAliases(path: string): AliasMap {
@@ -1597,7 +1746,7 @@ export function loadAliases(path: string): AliasMap {
   const out: AliasMap = {};
   for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
     if (typeof v !== 'string') throw new Error(`alias ${k} must map to a string`);
-    out[normalizeOrgName(k)] = v;
+    out[normalizeEntityName(k)] = v;
   }
   return out;
 }
@@ -1609,56 +1758,56 @@ export function loadAliases(path: string): AliasMap {
 
 ```json
 {
-  "google": "org:google",
-  "alphabet": "org:google",
-  "meta": "org:meta",
-  "facebook": "org:meta",
-  "amazon": "org:amazon",
-  "amazon web services": "org:amazon",
-  "aws": "org:amazon",
-  "microsoft": "org:microsoft",
-  "apple": "org:apple",
-  "stripe": "org:stripe",
-  "accenture": "org:accenture",
-  "tata consultancy services": "org:tcs",
-  "tcs": "org:tcs",
-  "infosys": "org:infosys",
-  "wipro": "org:wipro",
-  "cognizant": "org:cognizant",
-  "deloitte": "org:deloitte",
-  "ey": "org:ey",
-  "ernst young": "org:ey",
-  "kpmg": "org:kpmg",
-  "pwc": "org:pwc",
-  "pricewaterhousecoopers": "org:pwc",
-  "mckinsey": "org:mckinsey",
-  "mckinsey company": "org:mckinsey",
-  "goldman sachs": "org:goldman-sachs",
-  "jp morgan": "org:jpmorgan",
-  "jpmorgan chase": "org:jpmorgan",
-  "morgan stanley": "org:morgan-stanley",
-  "salesforce": "org:salesforce",
-  "oracle": "org:oracle",
-  "ibm": "org:ibm",
-  "international business machines": "org:ibm",
-  "sap": "org:sap",
-  "adobe": "org:adobe",
-  "uber": "org:uber",
-  "airbnb": "org:airbnb",
-  "linkedin": "org:linkedin",
-  "netflix": "org:netflix",
-  "shopify": "org:shopify",
-  "atlassian": "org:atlassian",
-  "servicenow": "org:servicenow",
-  "hubspot": "org:hubspot",
-  "zoho": "org:zoho",
-  "freshworks": "org:freshworks",
-  "razorpay": "org:razorpay",
-  "flipkart": "org:flipkart",
-  "swiggy": "org:swiggy",
-  "zomato": "org:zomato",
-  "paytm": "org:paytm",
-  "one97 communications": "org:paytm"
+  "google": "company:google",
+  "alphabet": "company:google",
+  "meta": "company:meta",
+  "facebook": "company:meta",
+  "amazon": "company:amazon",
+  "amazon web services": "company:amazon",
+  "aws": "company:amazon",
+  "microsoft": "company:microsoft",
+  "apple": "company:apple",
+  "stripe": "company:stripe",
+  "accenture": "company:accenture",
+  "tata consultancy services": "company:tcs",
+  "tcs": "company:tcs",
+  "infosys": "company:infosys",
+  "wipro": "company:wipro",
+  "cognizant": "company:cognizant",
+  "deloitte": "company:deloitte",
+  "ey": "company:ey",
+  "ernst young": "company:ey",
+  "kpmg": "company:kpmg",
+  "pwc": "company:pwc",
+  "pricewaterhousecoopers": "company:pwc",
+  "mckinsey": "company:mckinsey",
+  "mckinsey company": "company:mckinsey",
+  "goldman sachs": "company:goldman-sachs",
+  "jp morgan": "company:jpmorgan",
+  "jpmorgan chase": "company:jpmorgan",
+  "morgan stanley": "company:morgan-stanley",
+  "salesforce": "company:salesforce",
+  "oracle": "company:oracle",
+  "ibm": "company:ibm",
+  "international business machines": "company:ibm",
+  "sap": "company:sap",
+  "adobe": "company:adobe",
+  "uber": "company:uber",
+  "airbnb": "company:airbnb",
+  "linkedin": "company:linkedin",
+  "netflix": "company:netflix",
+  "shopify": "company:shopify",
+  "atlassian": "company:atlassian",
+  "servicenow": "company:servicenow",
+  "hubspot": "company:hubspot",
+  "zoho": "company:zoho",
+  "freshworks": "company:freshworks",
+  "razorpay": "company:razorpay",
+  "flipkart": "company:flipkart",
+  "swiggy": "company:swiggy",
+  "zomato": "company:zomato",
+  "paytm": "company:paytm",
+  "one97 communications": "company:paytm"
 }
 ```
 
@@ -1704,13 +1853,13 @@ export function loadAliases(path: string): AliasMap {
 
 - [ ] **Step 5: Run tests to verify they pass**
 
-Run: `npx vitest run tests/orgs.test.ts`
+Run: `npx vitest run tests/entities.test.ts`
 Expected: PASS, all cases.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add src/orgs.ts data/org-aliases.json data/school-aliases.json tests/orgs.test.ts
+git add src/entities.ts data/org-aliases.json data/school-aliases.json tests/entities.test.ts
 git commit -m "feat: canonical org and school identity resolution with alias seeds"
 ```
 
@@ -1723,7 +1872,7 @@ git commit -m "feat: canonical org and school identity resolution with alias see
 - Test: `tests/identity.test.ts`
 
 **Interfaces:**
-- Consumes: `Person` from `src/types.ts`; `normalizeOrgName` from `src/orgs.ts`
+- Consumes: `Person` from `src/types.ts`; `normalizeEntityName` from `src/entities.ts`
 - Produces:
   - `canonicalSlug(url: string | null | undefined): string | null`
   - `personId(p: { linkedinId: string | null; linkedinSlug: string | null; name: string; primaryOrgId: string | null }): string`
@@ -1779,23 +1928,23 @@ describe('canonicalSlug', () => {
 
 describe('personId', () => {
   it('prefers the stable linkedin id', () => {
-    expect(personId({ linkedinId: 'ACoAAA123', linkedinSlug: 'jane-doe', name: 'Jane', primaryOrgId: 'org:x' }))
+    expect(personId({ linkedinId: 'ACoAAA123', linkedinSlug: 'jane-doe', name: 'Jane', primaryOrgId: 'company:x' }))
       .toBe('li:ACoAAA123');
   });
 
   it('falls back to the slug', () => {
-    expect(personId({ linkedinId: null, linkedinSlug: 'jane-doe', name: 'Jane', primaryOrgId: 'org:x' }))
+    expect(personId({ linkedinId: null, linkedinSlug: 'jane-doe', name: 'Jane', primaryOrgId: 'company:x' }))
       .toBe('slug:jane-doe');
   });
 
   it('falls back to name plus org', () => {
-    expect(personId({ linkedinId: null, linkedinSlug: null, name: 'Jane Doe', primaryOrgId: 'org:x' }))
-      .toBe('nameorg:jane doe|org:x');
+    expect(personId({ linkedinId: null, linkedinSlug: null, name: 'Jane Doe', primaryOrgId: 'company:x' }))
+      .toBe('nameorg:jane doe|company:x');
   });
 
   it('is stable for the same slug regardless of name', () => {
-    const a = personId({ linkedinId: null, linkedinSlug: 'jane-doe', name: 'Jane Doe', primaryOrgId: 'org:x' });
-    const b = personId({ linkedinId: null, linkedinSlug: 'jane-doe', name: 'J. Doe', primaryOrgId: 'org:y' });
+    const a = personId({ linkedinId: null, linkedinSlug: 'jane-doe', name: 'Jane Doe', primaryOrgId: 'company:x' });
+    const b = personId({ linkedinId: null, linkedinSlug: 'jane-doe', name: 'J. Doe', primaryOrgId: 'company:y' });
     expect(a).toBe(b);
   });
 
@@ -1805,7 +1954,7 @@ describe('personId', () => {
 });
 
 describe('matchTier', () => {
-  const base: IdentityKey = { linkedinId: null, linkedinSlug: null, name: 'Jane Doe', primaryOrgId: 'org:acme' };
+  const base: IdentityKey = { linkedinId: null, linkedinSlug: null, name: 'Jane Doe', primaryOrgId: 'company:acme' };
 
   it('matches on linkedin id even when slugs differ', () => {
     const a = { ...base, linkedinId: 'ACoAAA1', linkedinSlug: 'jane-doe-8a1' };
@@ -1830,7 +1979,7 @@ describe('matchTier', () => {
   });
 
   it('does not match on name alone across different orgs', () => {
-    expect(matchTier(base, { ...base, primaryOrgId: 'org:other' })).toBe('none');
+    expect(matchTier(base, { ...base, primaryOrgId: 'company:other' })).toBe('none');
   });
 
   it('does not match different names at the same org', () => {
@@ -4461,7 +4610,7 @@ import { DiskCache } from '../../src/providers/cache.js';
 let root: string;
 let llm: LlmClient;
 
-const ORG_ALIASES = { stripe: 'org:stripe', google: 'org:google' };
+const ORG_ALIASES = { stripe: 'company:stripe', google: 'company:google' };
 const SCHOOL_ALIASES = { mit: 'school:mit' };
 
 beforeEach(() => {
@@ -4556,7 +4705,7 @@ describe('normalizeHarvestProfile — stints', () => {
 
   it('resolves org ids through the alias map', async () => {
     const p = await normalizeHarvestProfile(PROFILE, opts());
-    expect(p.stints[1]!.orgId).toBe('org:google');
+    expect(p.stints[1]!.orgId).toBe('company:google');
   });
 
   it('parses a present end as current, not unknown', async () => {
@@ -4965,7 +5114,7 @@ afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
 const opts = () => ({
   side: 'external' as const,
-  orgAliases: { stripe: 'org:stripe' },
+  orgAliases: { stripe: 'company:stripe' },
   schoolAliases: {},
   llm,
   fetchedAt: '2026-07-30T00:00:00.000Z',
@@ -5017,7 +5166,7 @@ describe('normalizeApolloPeople', () => {
 
   it('resolves the org id from the account domain', async () => {
     const { people } = await normalizeApolloPeople(RAW, opts());
-    expect(people[0]!.stints[0]!.orgId).toBe('org:domain:acme.com');
+    expect(people[0]!.stints[0]!.orgId).toBe('company:domain:acme.com');
   });
 
   it('extracts orgs with headcount', async () => {
@@ -5071,7 +5220,7 @@ describe('hasUsableHistory', () => {
         side: 'internal', sources: [], fetchedAt: 'now', possibleDuplicate: null,
         educations: [],
         stints: [{
-          orgNameRaw: 'Stripe', orgId: 'org:stripe', titleRaw: 't',
+          orgNameRaw: 'Stripe', orgId: 'company:stripe', titleRaw: 't',
           function: null, seniority: null, unit: null, unitSizeEst: null, location: null,
           interval: { start: { kind: 'known', at: { year: 2018 } }, end: { kind: 'known', at: { year: 2020 } } },
         }],
@@ -5360,7 +5509,7 @@ import { currentEnd, knownAt, unknownEndpoint } from '../../src/types.js';
 
 function stint(over: Partial<Stint> = {}): Stint {
   return {
-    orgNameRaw: 'Acme', orgId: 'org:domain:acme.com', titleRaw: 'VP Marketing',
+    orgNameRaw: 'Acme', orgId: 'company:domain:acme.com', titleRaw: 'VP Marketing',
     function: null, seniority: null, unit: null, unitSizeEst: null, location: null,
     interval: { start: unknownEndpoint, end: currentEnd },
     ...over,
@@ -5391,7 +5540,7 @@ const harvestPerson = person({
   sources: [{ provider: 'harvest', fields: ['stints'], fetchedAt: '2026-07-30T00:00:00.000Z' }],
   stints: [
     stint({
-      orgNameRaw: 'Stripe', orgId: 'org:stripe', titleRaw: 'Engineering Manager, Payments',
+      orgNameRaw: 'Stripe', orgId: 'company:stripe', titleRaw: 'Engineering Manager, Payments',
       function: { value: 'engineering', confidence: 0.9 },
       seniority: { value: 'manager', confidence: 0.92 },
       interval: { start: knownAt(2018, 1), end: knownAt(2020, 3) },
@@ -5435,8 +5584,8 @@ describe('mergePeople — strong identity', () => {
 
 describe('mergePeople — weak identity is cross-linked, never merged', () => {
   it('keeps both records when only name and org match', () => {
-    const a = person({ id: 'nameorg:mira salvi|org:domain:acme.com' });
-    const b = person({ id: 'nameorg:mira salvi|org:domain:acme.com', name: 'Mira Salvi' });
+    const a = person({ id: 'nameorg:mira salvi|company:domain:acme.com' });
+    const b = person({ id: 'nameorg:mira salvi|company:domain:acme.com', name: 'Mira Salvi' });
     const out = mergePeople([[a], [b]]);
     expect(out).toHaveLength(2);
   });
@@ -5453,8 +5602,8 @@ describe('mergePeople — weak identity is cross-linked, never merged', () => {
   });
 
   it('does not fabricate a combined timeline for a weak match', () => {
-    const a = person({ id: 'A-id', name: 'Mira Salvi', stints: [stint({ orgId: 'org:one' })] });
-    const b = person({ id: 'B-id', name: 'Mira Salvi', stints: [stint({ orgId: 'org:two' })] });
+    const a = person({ id: 'A-id', name: 'Mira Salvi', stints: [stint({ orgId: 'company:one' })] });
+    const b = person({ id: 'B-id', name: 'Mira Salvi', stints: [stint({ orgId: 'company:two' })] });
     for (const p of mergePeople([[a], [b]])) {
       expect(p.stints).toHaveLength(1);
     }
@@ -5478,7 +5627,7 @@ describe('mergePair — precedence', () => {
 
   it('prefers the higher-confidence derived function', () => {
     const m = mergePair(apolloPerson, harvestPerson);
-    const s = m.stints.find((x) => x.orgId === 'org:stripe')!;
+    const s = m.stints.find((x) => x.orgId === 'company:stripe')!;
     expect(s.function?.value).toBe('engineering');
     expect(s.function?.confidence).toBeCloseTo(0.9, 5);
   });
@@ -5519,7 +5668,7 @@ describe('mergePeople — bookkeeping', () => {
 
 describe('identityKeyOf', () => {
   it('uses the first stint org as the primary org', () => {
-    expect(identityKeyOf(apolloPerson).primaryOrgId).toBe('org:domain:acme.com');
+    expect(identityKeyOf(apolloPerson).primaryOrgId).toBe('company:domain:acme.com');
   });
 
   it('tolerates a person with no stints', () => {
@@ -5730,69 +5879,69 @@ function person(id: string, stints: Stint[]): Person {
 
 describe('findCoworkerCandidates', () => {
   it('finds a single overlapping stint pair', () => {
-    const a = person('a', [stint('org:stripe', knownAt(2018, 1), knownAt(2020, 3))]);
-    const b = person('b', [stint('org:stripe', knownAt(2019, 1), knownAt(2022, 1))]);
+    const a = person('a', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 3))]);
+    const b = person('b', [stint('company:stripe', knownAt(2019, 1), knownAt(2022, 1))]);
     const c = findCoworkerCandidates(a, b, NOW);
     expect(c).toHaveLength(1);
-    expect(c[0]!.orgId).toBe('org:stripe');
+    expect(c[0]!.orgId).toBe('company:stripe');
     expect(c[0]!.overlap.months).toBe(14);
   });
 
   it('emits nothing when the orgs differ', () => {
-    const a = person('a', [stint('org:stripe', knownAt(2018, 1), knownAt(2020, 1))]);
-    const b = person('b', [stint('org:google', knownAt(2018, 1), knownAt(2020, 1))]);
+    const a = person('a', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1))]);
+    const b = person('b', [stint('company:google', knownAt(2018, 1), knownAt(2020, 1))]);
     expect(findCoworkerCandidates(a, b, NOW)).toHaveLength(0);
   });
 
   it('emits nothing when the same org does not overlap in time', () => {
-    const a = person('a', [stint('org:stripe', knownAt(2010, 1), knownAt(2012, 1))]);
-    const b = person('b', [stint('org:stripe', knownAt(2018, 1), knownAt(2020, 1))]);
+    const a = person('a', [stint('company:stripe', knownAt(2010, 1), knownAt(2012, 1))]);
+    const b = person('b', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1))]);
     expect(findCoworkerCandidates(a, b, NOW)).toHaveLength(0);
   });
 
   it('emits one candidate per overlapping stint pair', () => {
     const a = person('a', [
-      stint('org:stripe', knownAt(2015, 1), knownAt(2017, 1)),
-      stint('org:stripe', knownAt(2019, 1), knownAt(2021, 1)),
+      stint('company:stripe', knownAt(2015, 1), knownAt(2017, 1)),
+      stint('company:stripe', knownAt(2019, 1), knownAt(2021, 1)),
     ]);
-    const b = person('b', [stint('org:stripe', knownAt(2014, 1), currentEnd)]);
+    const b = person('b', [stint('company:stripe', knownAt(2014, 1), currentEnd)]);
     expect(findCoworkerCandidates(a, b, NOW)).toHaveLength(2);
   });
 
   it('keeps a low-confidence candidate rather than filtering it', () => {
-    const a = person('a', [stint('org:stripe', knownAt(2018, 1), unknownEndpoint)]);
-    const b = person('b', [stint('org:stripe', knownAt(2018, 1), knownAt(2024, 1))]);
+    const a = person('a', [stint('company:stripe', knownAt(2018, 1), unknownEndpoint)]);
+    const b = person('b', [stint('company:stripe', knownAt(2018, 1), knownAt(2024, 1))]);
     const c = findCoworkerCandidates(a, b, NOW);
     expect(c).toHaveLength(1);
     expect(c[0]!.overlap.confidence).toBeLessThan(1);
   });
 
   it('skips a stint with no resolved org id', () => {
-    const a = person('a', [stint('org:stripe', knownAt(2018, 1), knownAt(2020, 1), { orgId: null })]);
-    const b = person('b', [stint('org:stripe', knownAt(2018, 1), knownAt(2020, 1))]);
+    const a = person('a', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1), { orgId: null })]);
+    const b = person('b', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1))]);
     expect(findCoworkerCandidates(a, b, NOW)).toHaveLength(0);
   });
 
   it('reports how long ago the shared stint ended, from the more recent end', () => {
-    const a = person('a', [stint('org:stripe', knownAt(2014, 1), knownAt(2016, 1))]);
-    const b = person('b', [stint('org:stripe', knownAt(2015, 1), knownAt(2020, 1))]);
+    const a = person('a', [stint('company:stripe', knownAt(2014, 1), knownAt(2016, 1))]);
+    const b = person('b', [stint('company:stripe', knownAt(2015, 1), knownAt(2020, 1))]);
     expect(findCoworkerCandidates(a, b, NOW)[0]!.endedYearsAgo).toBe(6);
   });
 
   it('reports zero years ago when either side is ongoing', () => {
-    const a = person('a', [stint('org:stripe', knownAt(2014, 1), currentEnd)]);
-    const b = person('b', [stint('org:stripe', knownAt(2015, 1), knownAt(2020, 1))]);
+    const a = person('a', [stint('company:stripe', knownAt(2014, 1), currentEnd)]);
+    const b = person('b', [stint('company:stripe', knownAt(2015, 1), knownAt(2020, 1))]);
     expect(findCoworkerCandidates(a, b, NOW)[0]!.endedYearsAgo).toBe(0);
   });
 
   it('never emits a self-edge', () => {
-    const a = person('a', [stint('org:stripe', knownAt(2018, 1), currentEnd)]);
+    const a = person('a', [stint('company:stripe', knownAt(2018, 1), currentEnd)]);
     expect(findCoworkerCandidates(a, a, NOW)).toHaveLength(0);
   });
 
   it('carries both stints through for scoring and evidence', () => {
-    const a = person('a', [stint('org:stripe', knownAt(2018, 1), knownAt(2020, 1), { titleRaw: 'EM' })]);
-    const b = person('b', [stint('org:stripe', knownAt(2018, 1), knownAt(2020, 1), { titleRaw: 'SWE' })]);
+    const a = person('a', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1), { titleRaw: 'EM' })]);
+    const b = person('b', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1), { titleRaw: 'SWE' })]);
     const c = findCoworkerCandidates(a, b, NOW)[0]!;
     expect(c.fromStint.titleRaw).toBe('EM');
     expect(c.toStint.titleRaw).toBe('SWE');
@@ -6080,7 +6229,7 @@ The free second hop. B and X both work at the target today, so this edge needs n
 - Consumes: `Person`, `Org`, `Stint`, `YearMonth`
 - Produces:
   - `interface InternalCandidate { fromPersonId; toPersonId; orgId; orgName; headcount: number | null; fromStint: Stint; toStint: Stint; rosterFetchedAt: string; stale: boolean }`
-  - `findInternalCandidates(colleagues: Person[], target: Person, org: Org, opts: { now: YearMonth; ttlDays: number }): InternalCandidate[]`
+  - `findInternalCandidates(colleagues: Person[], target: Person, company: Org, opts: { now: YearMonth; ttlDays: number }): InternalCandidate[]`
   - `isStale(fetchedAt: string, now: YearMonth, ttlDays: number): boolean`
   - `currentStintAt(p: Person, orgId: string): Stint | null`
 
@@ -6096,7 +6245,7 @@ import { currentEnd, knownAt, unknownEndpoint } from '../../src/types.js';
 
 const NOW = { year: 2026, month: 7 };
 const ORG: Org = {
-  id: 'org:domain:acme.com', name: 'Acme Corp', domain: 'acme.com',
+  id: 'company:domain:acme.com', name: 'Acme Corp', domain: 'acme.com',
   headcountCurrent: 310, industry: null, aliases: [],
 };
 
@@ -6137,26 +6286,26 @@ describe('isStale', () => {
 
 describe('currentStintAt', () => {
   it('returns the ongoing stint at the given org', () => {
-    const p = person('p', [stint('org:domain:acme.com')]);
-    expect(currentStintAt(p, 'org:domain:acme.com')?.orgId).toBe('org:domain:acme.com');
+    const p = person('p', [stint('company:domain:acme.com')]);
+    expect(currentStintAt(p, 'company:domain:acme.com')?.orgId).toBe('company:domain:acme.com');
   });
 
   it('returns null when the stint at that org has ended', () => {
-    const p = person('p', [stint('org:domain:acme.com', knownAt(2024, 1))]);
-    expect(currentStintAt(p, 'org:domain:acme.com')).toBeNull();
+    const p = person('p', [stint('company:domain:acme.com', knownAt(2024, 1))]);
+    expect(currentStintAt(p, 'company:domain:acme.com')).toBeNull();
   });
 
   it('returns null for a different org', () => {
-    const p = person('p', [stint('org:stripe')]);
-    expect(currentStintAt(p, 'org:domain:acme.com')).toBeNull();
+    const p = person('p', [stint('company:stripe')]);
+    expect(currentStintAt(p, 'company:domain:acme.com')).toBeNull();
   });
 });
 
 describe('findInternalCandidates', () => {
-  const target = person('x', [stint('org:domain:acme.com', currentEnd, { titleRaw: 'VP Sales' })]);
+  const target = person('x', [stint('company:domain:acme.com', currentEnd, { titleRaw: 'VP Sales' })]);
 
   it('emits a candidate for a current colleague of the target', () => {
-    const b = person('b', [stint('org:domain:acme.com')]);
+    const b = person('b', [stint('company:domain:acme.com')]);
     const c = findInternalCandidates([b], target, ORG, { now: NOW, ttlDays: 30 });
     expect(c).toHaveLength(1);
     expect(c[0]!.fromPersonId).toBe('b');
@@ -6164,17 +6313,17 @@ describe('findInternalCandidates', () => {
   });
 
   it('carries the org headcount through for scoring', () => {
-    const b = person('b', [stint('org:domain:acme.com')]);
+    const b = person('b', [stint('company:domain:acme.com')]);
     expect(findInternalCandidates([b], target, ORG, { now: NOW, ttlDays: 30 })[0]!.headcount).toBe(310);
   });
 
   it('does not emit for a colleague who has left', () => {
-    const gone = person('b', [stint('org:domain:acme.com', knownAt(2026, 4))]);
+    const gone = person('b', [stint('company:domain:acme.com', knownAt(2026, 4))]);
     expect(findInternalCandidates([gone], target, ORG, { now: NOW, ttlDays: 30 })).toHaveLength(0);
   });
 
   it('does not emit for someone at a different company', () => {
-    const other = person('b', [stint('org:stripe')]);
+    const other = person('b', [stint('company:stripe')]);
     expect(findInternalCandidates([other], target, ORG, { now: NOW, ttlDays: 30 })).toHaveLength(0);
   });
 
@@ -6183,31 +6332,31 @@ describe('findInternalCandidates', () => {
   });
 
   it('emits nothing when the target is not currently at the org', () => {
-    const departed = person('x', [stint('org:domain:acme.com', knownAt(2025, 1))]);
-    const b = person('b', [stint('org:domain:acme.com')]);
+    const departed = person('x', [stint('company:domain:acme.com', knownAt(2025, 1))]);
+    const b = person('b', [stint('company:domain:acme.com')]);
     expect(findInternalCandidates([b], departed, ORG, { now: NOW, ttlDays: 30 })).toHaveLength(0);
   });
 
   it('marks a candidate stale when the roster data is past the ttl', () => {
-    const old = person('b', [stint('org:domain:acme.com')], '2026-01-01T00:00:00.000Z');
+    const old = person('b', [stint('company:domain:acme.com')], '2026-01-01T00:00:00.000Z');
     const c = findInternalCandidates([old], target, ORG, { now: NOW, ttlDays: 30 })[0]!;
     expect(c.stale).toBe(true);
     expect(c.rosterFetchedAt).toBe('2026-01-01T00:00:00.000Z');
   });
 
   it('marks fresh roster data as not stale', () => {
-    const fresh = person('b', [stint('org:domain:acme.com')], '2026-07-29T00:00:00.000Z');
+    const fresh = person('b', [stint('company:domain:acme.com')], '2026-07-29T00:00:00.000Z');
     expect(findInternalCandidates([fresh], target, ORG, { now: NOW, ttlDays: 30 })[0]!.stale).toBe(false);
   });
 
   it('uses the older of the two fetch times so a stale target is not hidden', () => {
-    const fresh = person('b', [stint('org:domain:acme.com')], '2026-07-29T00:00:00.000Z');
-    const staleTarget = person('x', [stint('org:domain:acme.com')], '2026-01-01T00:00:00.000Z');
+    const fresh = person('b', [stint('company:domain:acme.com')], '2026-07-29T00:00:00.000Z');
+    const staleTarget = person('x', [stint('company:domain:acme.com')], '2026-01-01T00:00:00.000Z');
     expect(findInternalCandidates([fresh], staleTarget, ORG, { now: NOW, ttlDays: 30 })[0]!.stale).toBe(true);
   });
 
   it('emits one candidate per colleague', () => {
-    const cs = [person('b1', [stint('org:domain:acme.com')]), person('b2', [stint('org:domain:acme.com')])];
+    const cs = [person('b1', [stint('company:domain:acme.com')]), person('b2', [stint('company:domain:acme.com')])];
     expect(findInternalCandidates(cs, target, ORG, { now: NOW, ttlDays: 30 })).toHaveLength(2);
   });
 });
@@ -6260,7 +6409,7 @@ export function currentStintAt(p: Person, orgId: string): Stint | null {
 export function findInternalCandidates(
   colleagues: Person[],
   target: Person,
-  org: Org,
+  company: Org,
   opts: { now: YearMonth; ttlDays: number },
 ): InternalCandidate[] {
   const targetStint = currentStintAt(target, org.id);
@@ -6780,7 +6929,7 @@ const cfg = loadScoringConfig();
 
 function stint(over: Partial<Stint> = {}): Stint {
   return {
-    orgNameRaw: 'Stripe', orgId: 'org:stripe', titleRaw: 'Engineer',
+    orgNameRaw: 'Stripe', orgId: 'company:stripe', titleRaw: 'Engineer',
     function: null, seniority: null, unit: null, unitSizeEst: null, location: null,
     interval: { start: knownAt(2018, 1), end: knownAt(2020, 3) },
     ...over,
@@ -6790,7 +6939,7 @@ function stint(over: Partial<Stint> = {}): Stint {
 function candidate(over: Partial<CoworkerCandidate> = {}): CoworkerCandidate {
   return {
     fromPersonId: 'a', toPersonId: 'b',
-    orgId: 'org:stripe', orgName: 'Stripe',
+    orgId: 'company:stripe', orgName: 'Stripe',
     fromStint: stint(), toStint: stint(),
     overlap: { months: 26, confidence: 1 },
     endedYearsAgo: 6,
@@ -7129,9 +7278,9 @@ describe('scoreEducation — relative strength', () => {
   it('scores below an otherwise comparable coworker edge', () => {
     const eduEdge = scoreEducation(candidate(), cfg);
     const coworkerEdge = scoreCoworker({
-      fromPersonId: 'a', toPersonId: 'b', orgId: 'org:stripe', orgName: 'Stripe',
-      fromStint: { orgNameRaw: 'Stripe', orgId: 'org:stripe', titleRaw: 'E', function: null, seniority: null, unit: null, unitSizeEst: 40, location: null, interval: { start: knownAt(2018, 1), end: knownAt(2020, 3) } } as Stint,
-      toStint: { orgNameRaw: 'Stripe', orgId: 'org:stripe', titleRaw: 'E', function: null, seniority: null, unit: null, unitSizeEst: 40, location: null, interval: { start: knownAt(2018, 1), end: knownAt(2020, 3) } } as Stint,
+      fromPersonId: 'a', toPersonId: 'b', orgId: 'company:stripe', orgName: 'Stripe',
+      fromStint: { orgNameRaw: 'Stripe', orgId: 'company:stripe', titleRaw: 'E', function: null, seniority: null, unit: null, unitSizeEst: 40, location: null, interval: { start: knownAt(2018, 1), end: knownAt(2020, 3) } } as Stint,
+      toStint: { orgNameRaw: 'Stripe', orgId: 'company:stripe', titleRaw: 'E', function: null, seniority: null, unit: null, unitSizeEst: 40, location: null, interval: { start: knownAt(2018, 1), end: knownAt(2020, 3) } } as Stint,
       overlap: { months: 26, confidence: 1 }, endedYearsAgo: 6,
     }, cfg);
     expect(eduEdge.probability).toBeLessThan(coworkerEdge.probability);
@@ -7281,7 +7430,7 @@ const NOW = { year: 2026, month: 7 };
 
 function stint(over: Partial<Stint> = {}): Stint {
   return {
-    orgNameRaw: 'Acme Corp', orgId: 'org:domain:acme.com', titleRaw: 'VP Marketing',
+    orgNameRaw: 'Acme Corp', orgId: 'company:domain:acme.com', titleRaw: 'VP Marketing',
     function: { value: 'marketing', confidence: 0.9 },
     seniority: { value: 'vp', confidence: 0.92 },
     unit: null, unitSizeEst: null, location: null,
@@ -7293,7 +7442,7 @@ function stint(over: Partial<Stint> = {}): Stint {
 function candidate(over: Partial<InternalCandidate> = {}): InternalCandidate {
   return {
     fromPersonId: 'b', toPersonId: 'x',
-    orgId: 'org:domain:acme.com', orgName: 'Acme Corp',
+    orgId: 'company:domain:acme.com', orgName: 'Acme Corp',
     headcount: 310,
     fromStint: stint(),
     toStint: stint({ titleRaw: 'VP Sales', function: { value: 'sales', confidence: 0.9 } }),
@@ -7510,7 +7659,7 @@ Score is the product of edge probabilities, so a long path penalises itself: `0.
 **Interfaces:**
 - Consumes: `Person`, `Org`, `Path`, `Edge`, `YearMonth`; all three matchers; all three scorers; `ScoringConfig`
 - Produces:
-  - `interface BuildInput { internal: Person[]; target: Person; targetColleagues: Person[]; org: Org; now: YearMonth; ttlDays: number; cfg: ScoringConfig }`
+  - `interface BuildInput { internal: Person[]; target: Person; targetColleagues: Person[]; company: Org; now: YearMonth; ttlDays: number; cfg: ScoringConfig }`
   - `buildPaths(input: BuildInput): Path[]`
   - `combineEdges(edges: Edge[], cfg: ScoringConfig): Edge | null` — weighted noisy-OR over parallel overlaps
   - `pathCost(p: Path): number` — `−Σ log(edge.probability)`
@@ -7532,7 +7681,7 @@ import { currentEnd, knownAt, unknownEndpoint } from '../../src/types.js';
 const cfg = loadScoringConfig();
 const NOW = { year: 2026, month: 7 };
 const ORG: Org = {
-  id: 'org:domain:acme.com', name: 'Acme Corp', domain: 'acme.com',
+  id: 'company:domain:acme.com', name: 'Acme Corp', domain: 'acme.com',
   headcountCurrent: 310, industry: null, aliases: [],
 };
 
@@ -7548,7 +7697,7 @@ function stint(orgId: string, over: Partial<Stint> = {}): Stint {
 }
 
 function acmeStint(over: Partial<Stint> = {}): Stint {
-  return stint('org:domain:acme.com', {
+  return stint('company:domain:acme.com', {
     titleRaw: 'VP Marketing',
     function: { value: 'marketing', confidence: 0.9 },
     seniority: { value: 'vp', confidence: 0.92 },
@@ -7574,7 +7723,7 @@ function input(over: Partial<Parameters<typeof buildPaths>[0]> = {}) {
     internal: [] as Person[],
     target,
     targetColleagues: [] as Person[],
-    org: ORG,
+    company: ORG,
     now: NOW,
     ttlDays: 30,
     cfg,
@@ -7584,10 +7733,10 @@ function input(over: Partial<Parameters<typeof buildPaths>[0]> = {}) {
 
 describe('buildPaths — one hop', () => {
   it('builds a one-hop path from a shared past employer', () => {
-    const c = person('c', [stint('org:stripe'), acmeStint()]);
+    const c = person('c', [stint('company:stripe'), acmeStint()]);
     const withHistory = person('x', [
       acmeStint({ titleRaw: 'VP Sales', function: { value: 'sales', confidence: 0.9 } }),
-      stint('org:stripe'),
+      stint('company:stripe'),
     ], [], 'external');
 
     const paths = buildPaths(input({ internal: [c], target: withHistory }));
@@ -7609,15 +7758,15 @@ describe('buildPaths — one hop', () => {
   });
 
   it('builds no path when there is no shared history at all', () => {
-    const c = person('c', [stint('org:google')]);
+    const c = person('c', [stint('company:google')]);
     expect(buildPaths(input({ internal: [c] }))).toHaveLength(0);
   });
 });
 
 describe('buildPaths — two hops', () => {
   it('builds a two-hop path through a target-company colleague', () => {
-    const c = person('c', [stint('org:stripe')]);
-    const b = person('b', [acmeStint(), stint('org:stripe')], [], 'external');
+    const c = person('c', [stint('company:stripe')]);
+    const b = person('b', [acmeStint(), stint('company:stripe')], [], 'external');
     const paths = buildPaths(input({ internal: [c], targetColleagues: [b] }));
     const twoHop = paths.filter((p) => p.edges.length === 2);
     expect(twoHop.length).toBeGreaterThan(0);
@@ -7628,17 +7777,17 @@ describe('buildPaths — two hops', () => {
   });
 
   it('never emits a path longer than two hops', () => {
-    const c = person('c', [stint('org:stripe')]);
-    const b1 = person('b1', [acmeStint(), stint('org:stripe')], [], 'external');
-    const b2 = person('b2', [acmeStint(), stint('org:stripe')], [], 'external');
+    const c = person('c', [stint('company:stripe')]);
+    const b1 = person('b1', [acmeStint(), stint('company:stripe')], [], 'external');
+    const b2 = person('b2', [acmeStint(), stint('company:stripe')], [], 'external');
     for (const p of buildPaths(input({ internal: [c], targetColleagues: [b1, b2] }))) {
       expect(p.edges.length).toBeLessThanOrEqual(2);
     }
   });
 
   it('does not route the second hop through the target itself', () => {
-    const c = person('c', [stint('org:stripe')]);
-    const withHistory = person('x', [acmeStint(), stint('org:stripe')], [], 'external');
+    const c = person('c', [stint('company:stripe')]);
+    const withHistory = person('x', [acmeStint(), stint('company:stripe')], [], 'external');
     const paths = buildPaths(input({ internal: [c], target: withHistory, targetColleagues: [withHistory] }));
     for (const p of paths) {
       if (p.edges.length === 2) expect(p.edges[0]!.toPersonId).not.toBe('x');
@@ -7646,10 +7795,10 @@ describe('buildPaths — two hops', () => {
   });
 
   it('does not build a second hop through a colleague who has left', () => {
-    const c = person('c', [stint('org:stripe')]);
+    const c = person('c', [stint('company:stripe')]);
     const departed = person('b', [
       acmeStint({ interval: { start: knownAt(2022, 1), end: knownAt(2026, 3) } }),
-      stint('org:stripe'),
+      stint('company:stripe'),
     ], [], 'external');
     expect(buildPaths(input({ internal: [c], targetColleagues: [departed] })).filter((p) => p.edges.length === 2)).toHaveLength(0);
   });
@@ -7657,17 +7806,17 @@ describe('buildPaths — two hops', () => {
 
 describe('buildPaths — scoring', () => {
   it('scores a path as the product of its edges', () => {
-    const c = person('c', [stint('org:stripe')]);
-    const b = person('b', [acmeStint(), stint('org:stripe')], [], 'external');
+    const c = person('c', [stint('company:stripe')]);
+    const b = person('b', [acmeStint(), stint('company:stripe')], [], 'external');
     const p = buildPaths(input({ internal: [c], targetColleagues: [b] })).find((q) => q.edges.length === 2)!;
     const expected = p.edges.reduce((acc, e) => acc * e.probability, 1);
     expect(p.score).toBeCloseTo(expected, 10);
   });
 
   it('returns paths sorted by score descending', () => {
-    const strong = person('strong', [stint('org:stripe', { unitSizeEst: 8, interval: { start: knownAt(2018, 1), end: knownAt(2022, 1) } })]);
-    const weak = person('weak', [stint('org:stripe', { unitSizeEst: 40000, interval: { start: knownAt(2018, 1), end: knownAt(2018, 3) } })]);
-    const withHistory = person('x', [acmeStint(), stint('org:stripe', { interval: { start: knownAt(2018, 1), end: knownAt(2022, 1) } })], [], 'external');
+    const strong = person('strong', [stint('company:stripe', { unitSizeEst: 8, interval: { start: knownAt(2018, 1), end: knownAt(2022, 1) } })]);
+    const weak = person('weak', [stint('company:stripe', { unitSizeEst: 40000, interval: { start: knownAt(2018, 1), end: knownAt(2018, 3) } })]);
+    const withHistory = person('x', [acmeStint(), stint('company:stripe', { interval: { start: knownAt(2018, 1), end: knownAt(2022, 1) } })], [], 'external');
     const paths = buildPaths(input({ internal: [strong, weak], target: withHistory }));
     for (let i = 1; i < paths.length; i += 1) {
       expect(paths[i - 1]!.score).toBeGreaterThanOrEqual(paths[i]!.score);
@@ -7675,10 +7824,10 @@ describe('buildPaths — scoring', () => {
   });
 
   it('prefers a strong one-hop over a decent two-hop without a hop penalty', () => {
-    const direct = person('direct', [stint('org:stripe', { unitSizeEst: 8, interval: { start: knownAt(2019, 1), end: knownAt(2023, 1) } })]);
-    const withHistory = person('x', [acmeStint(), stint('org:stripe', { interval: { start: knownAt(2019, 1), end: knownAt(2023, 1) } })], [], 'external');
-    const viaB = person('viaB', [stint('org:google', { unitSizeEst: 60 })]);
-    const b = person('b', [acmeStint(), stint('org:google', { unitSizeEst: 60 })], [], 'external');
+    const direct = person('direct', [stint('company:stripe', { unitSizeEst: 8, interval: { start: knownAt(2019, 1), end: knownAt(2023, 1) } })]);
+    const withHistory = person('x', [acmeStint(), stint('company:stripe', { interval: { start: knownAt(2019, 1), end: knownAt(2023, 1) } })], [], 'external');
+    const viaB = person('viaB', [stint('company:google', { unitSizeEst: 60 })]);
+    const b = person('b', [acmeStint(), stint('company:google', { unitSizeEst: 60 })], [], 'external');
 
     const paths = buildPaths(input({ internal: [direct, viaB], target: withHistory, targetColleagues: [b] }));
     expect(paths[0]!.edges).toHaveLength(1);
@@ -7693,17 +7842,17 @@ describe('buildPaths — one route per pair, losers folded in as corroboration',
   };
 
   it('emits a single path for a pair with two independent overlaps', () => {
-    const c = person('c', [stint('org:stripe')], [sharedEdu]);
-    const withBoth = person('x', [acmeStint(), stint('org:stripe')], [sharedEdu], 'external');
+    const c = person('c', [stint('company:stripe')], [sharedEdu]);
+    const withBoth = person('x', [acmeStint(), stint('company:stripe')], [sharedEdu], 'external');
     const paths = buildPaths(input({ internal: [c], target: withBoth }));
     expect(paths.filter((p) => p.edges.length === 1)).toHaveLength(1);
   });
 
   it('scores two overlaps above either one alone', () => {
-    const c = person('c', [stint('org:stripe')], [sharedEdu]);
-    const cWorkOnly = person('c', [stint('org:stripe')]);
+    const c = person('c', [stint('company:stripe')], [sharedEdu]);
+    const cWorkOnly = person('c', [stint('company:stripe')]);
     const cSchoolOnly = person('c', [], [sharedEdu]);
-    const x = person('x', [acmeStint(), stint('org:stripe')], [sharedEdu], 'external');
+    const x = person('x', [acmeStint(), stint('company:stripe')], [sharedEdu], 'external');
 
     const both = buildPaths(input({ internal: [c], target: x }))[0]!.score;
     const workOnly = buildPaths(input({ internal: [cWorkOnly], target: x }))[0]!.score;
@@ -7714,8 +7863,8 @@ describe('buildPaths — one route per pair, losers folded in as corroboration',
   });
 
   it('records the corroborating edges on the combined edge', () => {
-    const c = person('c', [stint('org:stripe')], [sharedEdu]);
-    const x = person('x', [acmeStint(), stint('org:stripe')], [sharedEdu], 'external');
+    const c = person('c', [stint('company:stripe')], [sharedEdu]);
+    const x = person('x', [acmeStint(), stint('company:stripe')], [sharedEdu], 'external');
     const edge = buildPaths(input({ internal: [c], target: x }))[0]!.edges[0]!;
     expect(edge.corroborating).toHaveLength(1);
     expect(edge.factors['corroboratingEdges']).toBe(2);
@@ -7723,8 +7872,8 @@ describe('buildPaths — one route per pair, losers folded in as corroboration',
   });
 
   it('leaves a single-overlap edge without a corroborating field', () => {
-    const c = person('c', [stint('org:stripe')]);
-    const x = person('x', [acmeStint(), stint('org:stripe')], [], 'external');
+    const c = person('c', [stint('company:stripe')]);
+    const x = person('x', [acmeStint(), stint('company:stripe')], [], 'external');
     expect(buildPaths(input({ internal: [c], target: x }))[0]!.edges[0]!.corroborating).toBeUndefined();
   });
 
@@ -7815,7 +7964,7 @@ export interface BuildInput {
   internal: Person[];
   target: Person;
   targetColleagues: Person[];
-  org: Org;
+  company: Org;
   now: YearMonth;
   ttlDays: number;
   cfg: ScoringConfig;
@@ -7956,7 +8105,7 @@ function coworkerEdge(orgId: string, orgName: string, probability: number, from 
   };
 }
 
-function path(probability: number, orgId = 'org:stripe', orgName = 'Stripe', from = 'c'): Path {
+function path(probability: number, orgId = 'company:stripe', orgName = 'Stripe', from = 'c'): Path {
   const e = coworkerEdge(orgId, orgName, probability, from);
   return { score: probability, edges: [e] };
 }
@@ -7968,18 +8117,18 @@ describe('rankPaths — the floor', () => {
   });
 
   it('withholds paths below the floor', () => {
-    const r = rankPaths([path(0.6), path(0.05, 'org:a', 'A', 'c2')], { floor: 0.15 });
+    const r = rankPaths([path(0.6), path(0.05, 'company:a', 'A', 'c2')], { floor: 0.15 });
     expect(r.shown).toHaveLength(1);
     expect(r.shown[0]!.score).toBeCloseTo(0.6, 5);
   });
 
   it('shows nothing when every path is below the floor', () => {
-    const r = rankPaths([path(0.05), path(0.02, 'org:a', 'A', 'c2')], { floor: 0.15 });
+    const r = rankPaths([path(0.05), path(0.02, 'company:a', 'A', 'c2')], { floor: 0.15 });
     expect(r.shown).toHaveLength(0);
   });
 
   it('reports how many paths were considered in total', () => {
-    const r = rankPaths([path(0.6), path(0.05, 'org:a', 'A', 'c2')], { floor: 0.15 });
+    const r = rankPaths([path(0.6), path(0.05, 'company:a', 'A', 'c2')], { floor: 0.15 });
     expect(r.totalConsidered).toBe(2);
   });
 });
@@ -7987,7 +8136,7 @@ describe('rankPaths — the floor', () => {
 describe('rankPaths — collapsing weak noise', () => {
   it('groups below-floor paths by org', () => {
     const weak = Array.from({ length: 40 }, (_, i) =>
-      path(0.04, 'org:accenture', 'Accenture', `c${i}`));
+      path(0.04, 'company:accenture', 'Accenture', `c${i}`));
     const r = rankPaths([path(0.6), ...weak], { floor: 0.15 });
     expect(r.collapsed).toHaveLength(1);
     expect(r.collapsed[0]!.orgName).toBe('Accenture');
@@ -7995,24 +8144,24 @@ describe('rankPaths — collapsing weak noise', () => {
   });
 
   it('records the best score within a collapsed group', () => {
-    const weak = [path(0.04, 'org:accenture', 'Accenture', 'c1'), path(0.09, 'org:accenture', 'Accenture', 'c2')];
+    const weak = [path(0.04, 'company:accenture', 'Accenture', 'c1'), path(0.09, 'company:accenture', 'Accenture', 'c2')];
     const r = rankPaths(weak, { floor: 0.15 });
     expect(r.collapsed[0]!.topScore).toBeCloseTo(0.09, 5);
   });
 
   it('keeps separate groups per org', () => {
     const r = rankPaths([
-      path(0.04, 'org:accenture', 'Accenture', 'c1'),
-      path(0.04, 'org:tcs', 'TCS', 'c2'),
+      path(0.04, 'company:accenture', 'Accenture', 'c1'),
+      path(0.04, 'company:tcs', 'TCS', 'c2'),
     ], { floor: 0.15 });
     expect(r.collapsed).toHaveLength(2);
   });
 
   it('sorts collapsed groups by count descending', () => {
     const r = rankPaths([
-      path(0.04, 'org:tcs', 'TCS', 'c1'),
-      path(0.04, 'org:accenture', 'Accenture', 'c2'),
-      path(0.04, 'org:accenture', 'Accenture', 'c3'),
+      path(0.04, 'company:tcs', 'TCS', 'c1'),
+      path(0.04, 'company:accenture', 'Accenture', 'c2'),
+      path(0.04, 'company:accenture', 'Accenture', 'c3'),
     ], { floor: 0.15 });
     expect(r.collapsed[0]!.orgName).toBe('Accenture');
   });
@@ -8036,12 +8185,12 @@ describe('rankPaths — collapsing weak noise', () => {
 
 describe('rankPaths — ordering and limit', () => {
   it('sorts shown paths descending', () => {
-    const r = rankPaths([path(0.3, 'org:a', 'A', 'c1'), path(0.7, 'org:b', 'B', 'c2')], { floor: 0.15 });
+    const r = rankPaths([path(0.3, 'company:a', 'A', 'c1'), path(0.7, 'company:b', 'B', 'c2')], { floor: 0.15 });
     expect(r.shown[0]!.score).toBeCloseTo(0.7, 5);
   });
 
   it('applies a limit to shown paths', () => {
-    const many = Array.from({ length: 10 }, (_, i) => path(0.5, 'org:a', 'A', `c${i}`));
+    const many = Array.from({ length: 10 }, (_, i) => path(0.5, 'company:a', 'A', `c${i}`));
     expect(rankPaths(many, { floor: 0.15, limit: 3 }).shown).toHaveLength(3);
   });
 });
@@ -8049,20 +8198,20 @@ describe('rankPaths — ordering and limit', () => {
 describe('rankPaths — duplicate twin suppression', () => {
   it('drops the weaker path when the origin is a possible duplicate of a stronger one', () => {
     const suppress = new Map([['c2', 'c1']]);
-    const r = rankPaths([path(0.6, 'org:a', 'A', 'c1'), path(0.4, 'org:a', 'A', 'c2')], { floor: 0.15, suppress });
+    const r = rankPaths([path(0.6, 'company:a', 'A', 'c1'), path(0.4, 'company:a', 'A', 'c2')], { floor: 0.15, suppress });
     expect(r.shown).toHaveLength(1);
     expect(r.shown[0]!.edges[0]!.fromPersonId).toBe('c1');
   });
 
   it('keeps the twin when the stronger one is absent', () => {
     const suppress = new Map([['c2', 'c1']]);
-    const r = rankPaths([path(0.4, 'org:a', 'A', 'c2')], { floor: 0.15, suppress });
+    const r = rankPaths([path(0.4, 'company:a', 'A', 'c2')], { floor: 0.15, suppress });
     expect(r.shown).toHaveLength(1);
   });
 
   it('leaves unrelated paths untouched', () => {
     const suppress = new Map([['c2', 'c1']]);
-    const r = rankPaths([path(0.6, 'org:a', 'A', 'c1'), path(0.5, 'org:a', 'A', 'c3')], { floor: 0.15, suppress });
+    const r = rankPaths([path(0.6, 'company:a', 'A', 'c1'), path(0.5, 'company:a', 'A', 'c3')], { floor: 0.15, suppress });
     expect(r.shown).toHaveLength(2);
   });
 });
@@ -8070,11 +8219,11 @@ describe('rankPaths — duplicate twin suppression', () => {
 describe('rankPaths — multiple champions', () => {
   /** Two-hop path: champion `from` reaches the target via colleague `via`. */
   function twoHop(probability: number, from: string, via: string): Path {
-    const bridge = coworkerEdge('org:stripe', 'Stripe', probability, from, via);
+    const bridge = coworkerEdge('company:stripe', 'Stripe', probability, from, via);
     const internal: Edge = {
       kind: 'internal', fromPersonId: via, toPersonId: 'x', probability: 0.9, factors: {},
       evidence: {
-        kind: 'internal', orgId: 'org:domain:acme.com', orgName: 'Acme Corp',
+        kind: 'internal', orgId: 'company:domain:acme.com', orgName: 'Acme Corp',
         headcount: 310, fromTitle: 'VP Marketing', toTitle: 'VP Sales',
         rosterFetchedAt: '2026-07-28T00:00:00.000Z', stale: false,
       },
@@ -8084,8 +8233,8 @@ describe('rankPaths — multiple champions', () => {
 
   it('counts distinct champions among shown paths', () => {
     const r = rankPaths([
-      path(0.6, 'org:a', 'A', 'dev'),
-      path(0.5, 'org:b', 'B', 'priya'),
+      path(0.6, 'company:a', 'A', 'dev'),
+      path(0.5, 'company:b', 'B', 'priya'),
     ], { floor: 0.15 });
     expect(r.championCount).toBe(2);
   });
@@ -8304,7 +8453,7 @@ const nameOf = (id: string) => NAMES[id] ?? id;
 const coworker: Edge = {
   kind: 'coworker', fromPersonId: 'c', toPersonId: 'b', probability: 0.71, factors: {},
   evidence: {
-    kind: 'coworker', orgId: 'org:stripe', orgName: 'Stripe',
+    kind: 'coworker', orgId: 'company:stripe', orgName: 'Stripe',
     unit: 'Payments', unitSizeEst: 45, city: 'San Francisco',
     months: 26, intervalConfidence: 1,
     fromTitle: 'Senior Engineer', toTitle: 'Engineering Manager',
@@ -8315,7 +8464,7 @@ const coworker: Edge = {
 const internal: Edge = {
   kind: 'internal', fromPersonId: 'b', toPersonId: 'x', probability: 0.86, factors: {},
   evidence: {
-    kind: 'internal', orgId: 'org:domain:acme.com', orgName: 'Acme Corp',
+    kind: 'internal', orgId: 'company:domain:acme.com', orgName: 'Acme Corp',
     headcount: 310, fromTitle: 'VP Marketing', toTitle: 'VP Sales',
     rosterFetchedAt: '2026-07-28T00:00:00.000Z', stale: false,
   },
@@ -8505,7 +8654,7 @@ describe('renderResult', () => {
   it('reports collapsed weak groups with their counts rather than dropping them', () => {
     const out = renderResult({
       shown: [{ score: 0.61, edges: [coworker, internal] }],
-      collapsed: [{ orgId: 'org:accenture', orgName: 'Accenture', count: 40, topScore: 0.09 }],
+      collapsed: [{ orgId: 'company:accenture', orgName: 'Accenture', count: 40, topScore: 0.09 }],
       totalConsidered: 41, championCount: 1,
     }, nameOf, 'Sarah Chen at Acme Corp');
     expect(out).toContain('40');
@@ -8729,7 +8878,7 @@ function person(id: string, side: 'internal' | 'external' = 'internal'): Person 
     side, sources: [{ provider: 'harvest', fields: ['stints'], fetchedAt: '2026-07-30T00:00:00.000Z' }],
     fetchedAt: '2026-07-30T00:00:00.000Z', possibleDuplicate: null,
     stints: [{
-      orgNameRaw: 'Stripe', orgId: 'org:stripe', titleRaw: 'Engineer',
+      orgNameRaw: 'Stripe', orgId: 'company:stripe', titleRaw: 'Engineer',
       function: { value: 'engineering', confidence: 0.9 },
       seniority: { value: 'senior_ic', confidence: 0.9 },
       unit: null, unitSizeEst: 40, location: { city: 'SF', region: null, country: 'US' },
@@ -8802,8 +8951,8 @@ describe('savePeople and loadPeople', () => {
 });
 
 describe('saveOrgs and loadOrg', () => {
-  const org: Org = {
-    id: 'org:domain:acme.com', name: 'Acme Corp', domain: 'acme.com',
+  const company: Org = {
+    id: 'company:domain:acme.com', name: 'Acme Corp', domain: 'acme.com',
     headcountCurrent: 310, industry: 'software', aliases: ['Acme'],
   };
 
@@ -8819,7 +8968,7 @@ describe('saveOrgs and loadOrg', () => {
   });
 
   it('returns null for an unknown org', () => {
-    expect(loadOrg(db, 'org:nope')).toBeNull();
+    expect(loadOrg(db, 'company:nope')).toBeNull();
   });
 });
 ```
@@ -8960,7 +9109,7 @@ const coworker: Edge = {
   kind: 'coworker', fromPersonId: 'dev', toPersonId: 'priya', probability: 0.71,
   factors: { base: 0.35, unitSize: 1.5, overlapMonths: 1.25 },
   evidence: {
-    kind: 'coworker', orgId: 'org:stripe', orgName: 'Stripe', unit: 'Payments',
+    kind: 'coworker', orgId: 'company:stripe', orgName: 'Stripe', unit: 'Payments',
     unitSizeEst: 45, city: 'SF', months: 26, intervalConfidence: 1,
     fromTitle: 'Senior Engineer', toTitle: 'Engineering Manager', fromYear: 2018, toYear: 2018,
   },
@@ -8970,7 +9119,7 @@ const internal: Edge = {
   kind: 'internal', fromPersonId: 'priya', toPersonId: 'sarah', probability: 0.86,
   factors: { base: 0.3, headcount: 2.2 },
   evidence: {
-    kind: 'internal', orgId: 'org:domain:acme.com', orgName: 'Acme Corp', headcount: 310,
+    kind: 'internal', orgId: 'company:domain:acme.com', orgName: 'Acme Corp', headcount: 310,
     fromTitle: 'VP Marketing', toTitle: 'VP Sales',
     rosterFetchedAt: '2026-07-28T00:00:00.000Z', stale: false,
   },
@@ -8983,7 +9132,7 @@ const ctx = {
   createdAt: '2026-07-30T12:00:00.000Z',
   configVersion: '2026-07-30.1',
   targetPersonId: 'sarah',
-  targetOrgId: 'org:domain:acme.com',
+  targetOrgId: 'company:domain:acme.com',
 };
 
 describe('predictionRowsFor', () => {
@@ -9182,9 +9331,9 @@ import { currentEnd, knownAt } from '../../src/types.js';
 const NOW = { year: 2026, month: 7 };
 
 const ORGS = new Map<string, Org>([
-  ['org:bigbank', { id: 'org:bigbank', name: 'Big Bank', domain: null, headcountCurrent: 50000, industry: null, aliases: [] }],
-  ['org:startup', { id: 'org:startup', name: 'Startup', domain: null, headcountCurrent: 25, industry: null, aliases: [] }],
-  ['org:unknown', { id: 'org:unknown', name: 'Unknown Co', domain: null, headcountCurrent: null, industry: null, aliases: [] }],
+  ['company:bigbank', { id: 'company:bigbank', name: 'Big Bank', domain: null, headcountCurrent: 50000, industry: null, aliases: [] }],
+  ['company:startup', { id: 'company:startup', name: 'Startup', domain: null, headcountCurrent: 25, industry: null, aliases: [] }],
+  ['company:unknown', { id: 'company:unknown', name: 'Unknown Co', domain: null, headcountCurrent: null, industry: null, aliases: [] }],
 ]);
 
 function stint(orgId: string, over: Partial<Stint> = {}): Stint {
@@ -9234,13 +9383,13 @@ describe('estimateHeadcountThen', () => {
 
 describe('estimateUnitSizes', () => {
   it('uses company headcount when no unit is named', () => {
-    const [p] = estimateUnitSizes([person([stint('org:startup', { interval: { start: knownAt(2024, 1), end: currentEnd } })])], ORGS, NOW);
+    const [p] = estimateUnitSizes([person([stint('company:startup', { interval: { start: knownAt(2024, 1), end: currentEnd } })])], ORGS, NOW);
     expect(p!.stints[0]!.unitSizeEst).toBe(25);
   });
 
   it('caps a named unit at the named-unit ceiling, not company headcount', () => {
     // "Global Markets Technology" at a 50,000-person bank is not 50,000 people.
-    const [p] = estimateUnitSizes([person([stint('org:bigbank', {
+    const [p] = estimateUnitSizes([person([stint('company:bigbank', {
       unit: { value: 'Global Markets Technology', confidence: 0.8 },
       interval: { start: knownAt(2024, 1), end: currentEnd },
     })])], ORGS, NOW);
@@ -9248,7 +9397,7 @@ describe('estimateUnitSizes', () => {
   });
 
   it('does not inflate a named unit above a small company', () => {
-    const [p] = estimateUnitSizes([person([stint('org:startup', {
+    const [p] = estimateUnitSizes([person([stint('company:startup', {
       unit: { value: 'Growth', confidence: 0.8 },
       interval: { start: knownAt(2024, 1), end: currentEnd },
     })])], ORGS, NOW);
@@ -9256,29 +9405,29 @@ describe('estimateUnitSizes', () => {
   });
 
   it('leaves the estimate null when company headcount is unknown', () => {
-    const [p] = estimateUnitSizes([person([stint('org:unknown')])], ORGS, NOW);
+    const [p] = estimateUnitSizes([person([stint('company:unknown')])], ORGS, NOW);
     expect(p!.stints[0]!.unitSizeEst).toBeNull();
   });
 
   it('leaves the estimate null for an unknown org', () => {
-    const [p] = estimateUnitSizes([person([stint('org:missing')])], ORGS, NOW);
+    const [p] = estimateUnitSizes([person([stint('company:missing')])], ORGS, NOW);
     expect(p!.stints[0]!.unitSizeEst).toBeNull();
   });
 
   it('does not overwrite an estimate that already exists', () => {
-    const [p] = estimateUnitSizes([person([stint('org:bigbank', { unitSizeEst: 12 })])], ORGS, NOW);
+    const [p] = estimateUnitSizes([person([stint('company:bigbank', { unitSizeEst: 12 })])], ORGS, NOW);
     expect(p!.stints[0]!.unitSizeEst).toBe(12);
   });
 
   it('does not mutate the input', () => {
-    const input = person([stint('org:startup')]);
+    const input = person([stint('company:startup')]);
     estimateUnitSizes([input], ORGS, NOW);
     expect(input.stints[0]!.unitSizeEst).toBeNull();
   });
 
   it('estimates a smaller company for an old stint than for a current one', () => {
-    const old = estimateUnitSizes([person([stint('org:bigbank', { interval: { start: knownAt(2005, 1), end: knownAt(2008, 1) } })])], ORGS, NOW);
-    const recent = estimateUnitSizes([person([stint('org:bigbank', { interval: { start: knownAt(2024, 1), end: currentEnd } })])], ORGS, NOW);
+    const old = estimateUnitSizes([person([stint('company:bigbank', { interval: { start: knownAt(2005, 1), end: knownAt(2008, 1) } })])], ORGS, NOW);
+    const recent = estimateUnitSizes([person([stint('company:bigbank', { interval: { start: knownAt(2024, 1), end: currentEnd } })])], ORGS, NOW);
     expect(old[0]!.stints[0]!.unitSizeEst!).toBeLessThan(recent[0]!.stints[0]!.unitSizeEst!);
   });
 });
@@ -9363,7 +9512,7 @@ import { pruneRoster } from '../../src/pipeline/prune.js';
 import type { Person, Seniority, Stint } from '../../src/types.js';
 import { currentEnd, unknownEndpoint } from '../../src/types.js';
 
-const ORG = 'org:domain:acme.com';
+const ORG = 'company:domain:acme.com';
 
 function stint(over: Partial<Stint> = {}): Stint {
   return {
@@ -9424,7 +9573,7 @@ describe('pruneRoster — who gets in', () => {
   });
 
   it('excludes someone whose stint is at a different org', () => {
-    const other = person('other', { orgId: 'org:stripe', seniority: { value: 'cxo', confidence: 0.9 } });
+    const other = person('other', { orgId: 'company:stripe', seniority: { value: 'cxo', confidence: 0.9 } });
     expect(pruneRoster([target, other], target, ORG, opts).shortlist.map((p) => p.id)).not.toContain('other');
   });
 });
@@ -9658,7 +9807,7 @@ function deps() {
   return {
     deps: {
       apollo, harvest, llm, db,
-      orgAliases: { stripe: 'org:stripe' },
+      orgAliases: { stripe: 'company:stripe' },
       schoolAliases: { mit: 'school:mit' },
       now: NOW, fetchedAt: FETCHED,
     },
@@ -9709,7 +9858,7 @@ describe('indexCompany — orchestration', () => {
     const { deps: d } = deps();
     await indexCompany(d, opts);
     const mira = loadPeople(db, 'internal').find((p) => p.name === 'Mira Salvi')!;
-    expect(mira.stints.some((s) => s.orgId === 'org:stripe')).toBe(true);
+    expect(mira.stints.some((s) => s.orgId === 'company:stripe')).toBe(true);
     expect(mira.educations).toHaveLength(1);
   });
 
@@ -9783,7 +9932,7 @@ import { estimateUnitSizes } from '../normalize/unitsize.js';
 import { savePeople, saveOrgs } from '../store/people.js';
 import type { Db } from '../store/db.js';
 import { canonicalSlug } from '../identity.js';
-import { drainUnresolved, type AliasMap } from '../orgs.js';
+import { drainUnresolved, type AliasMap } from '../entities.js';
 import { assertNotEmpty } from '../providers/errors.js';
 
 export interface IndexDeps {
@@ -9923,7 +10072,7 @@ git commit -m "feat: our-side index build over both indexers with coverage measu
 - Consumes: everything
 - Produces:
   - `interface LookupDeps extends IndexDeps { cfg: ScoringConfig; app: AppConfig }`
-  - `interface LookupResult { result: RankedResult; target: Person; org: Org; rendered: string; skippedFromPruning: number }`
+  - `interface LookupResult { result: RankedResult; target: Person; company: Org; rendered: string; skippedFromPruning: number }`
   - `lookup(deps: LookupDeps, opts: { targetUrl: string; targetDomain: string; targetCompanyUrl: string; limit?: number }): Promise<LookupResult>`
   - `graphld auth:check | index | lookup | coverage`
 
@@ -9961,8 +10110,8 @@ const app = {
   pacing: { minDelayMs: 0, jitterMs: 0 },
 };
 
-const OURCO: Org = { id: 'org:domain:ourco.com', name: 'Ourco', domain: 'ourco.com', headcountCurrent: 480, industry: null, aliases: [] };
-const ACME: Org = { id: 'org:domain:acme.com', name: 'Acme Corp', domain: 'acme.com', headcountCurrent: 310, industry: null, aliases: [] };
+const OURCO: Org = { id: 'company:domain:ourco.com', name: 'Ourco', domain: 'ourco.com', headcountCurrent: 480, industry: null, aliases: [] };
+const ACME: Org = { id: 'company:domain:acme.com', name: 'Acme Corp', domain: 'acme.com', headcountCurrent: 310, industry: null, aliases: [] };
 
 /** Our champion: overlapped with the target company's VP Marketing at Stripe. */
 const DEV: Person = {
@@ -9971,7 +10120,7 @@ const DEV: Person = {
   side: 'internal', sources: [], fetchedAt: FETCHED, possibleDuplicate: null,
   stints: [
     {
-      orgNameRaw: 'Stripe', orgId: 'org:stripe', titleRaw: 'Senior Engineer',
+      orgNameRaw: 'Stripe', orgId: 'company:stripe', titleRaw: 'Senior Engineer',
       function: { value: 'engineering', confidence: 0.9 },
       seniority: { value: 'senior_ic', confidence: 0.9 },
       unit: { value: 'Payments', confidence: 0.8 }, unitSizeEst: 45,
@@ -10044,7 +10193,7 @@ function deps() {
   return {
     deps: {
       apollo, harvest, llm, db,
-      orgAliases: { stripe: 'org:stripe' }, schoolAliases: {},
+      orgAliases: { stripe: 'company:stripe' }, schoolAliases: {},
       now: NOW, fetchedAt: '2026-07-30T00:00:00.000Z',
       cfg, app,
     } as never,
@@ -10169,7 +10318,7 @@ export interface LookupDeps extends IndexDeps {
 export interface LookupResult {
   result: RankedResult;
   target: Person;
-  org: Org;
+  company: Org;
   rendered: string;
   skippedFromPruning: number;
 }
@@ -10303,7 +10452,7 @@ Expected: PASS, all cases.
 #!/usr/bin/env node
 import { loadAppConfig, requireEnv } from '../config.js';
 import { loadScoringConfig } from '../score/config.js';
-import { loadAliases } from '../orgs.js';
+import { loadAliases } from '../entities.js';
 import { DiskCache } from '../providers/cache.js';
 import { ApolloClient } from '../providers/apollo.js';
 import { HarvestClient } from '../providers/harvest.js';
