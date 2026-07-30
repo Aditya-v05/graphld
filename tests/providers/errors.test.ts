@@ -112,6 +112,61 @@ describe('classifyResponse', () => {
     const body = '<div>' + 'x'.repeat(4500) + 'attention required</div>';
     expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('auth');
   });
+
+  it('regression: classifies a split JSON envelope (marker and markup in sibling fields) as auth', () => {
+    // The exact reproduction that broke same-leaf-only scoping: a gateway
+    // splitting a machine-readable error object (carrying the human-readable
+    // phrase) from a sibling field holding the embedded interstitial markup.
+    // Same-leaf scoping alone missed this because the marker and the markup
+    // never share one leaf — the split is deliberate gateway behavior, not
+    // the coincidental unrelated-record case this round must not re-break.
+    const body = JSON.stringify({
+      error: { title: 'Attention Required' },
+      body: { html: '<html>...challenge...</html>' },
+    });
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('auth');
+  });
+
+  it('classifies document-level markup in one leaf with the marker in a different leaf as auth', () => {
+    // Minimal shape: no strong marker, no shared leaf. A bare <html> tag in
+    // one field is enough to mark the whole payload as page-carrying, so the
+    // marker in a wholly separate field still counts.
+    const body = JSON.stringify({
+      a: '<html></html>',
+      b: 'just a moment',
+    });
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('auth');
+  });
+
+  it('does not classify fragment-level markup in one leaf with the marker in a different leaf as auth', () => {
+    // Minimal shape pinning the roster fix: <script> alone is fragment-level,
+    // so it never opens whole-body scanning. This must stay ok even though
+    // the previous test (document-level markup) with an identical layout
+    // classifies auth — the tier of the tag, not the shape of the payload,
+    // is what decides it.
+    const body = JSON.stringify({
+      a: '<script>1</script>',
+      b: 'just a moment',
+    });
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('ok');
+  });
+
+  it('classifies a payload nested tens of thousands of levels deep without throwing', () => {
+    // Defect 2's reproduction: a recursive leaf-walker overflows the call
+    // stack well before this depth, after JSON.parse (which tolerates it)
+    // has already succeeded — turning a shape question into an uncaught
+    // RangeError instead of one of classifyResponse's three return values.
+    const depth = 20_000;
+    let json = JSON.stringify('ordinary content');
+    for (let i = 0; i < depth; i++) {
+      json = `{"a":${json}}`;
+    }
+    let result: 'ok' | 'auth' | 'transport' | undefined;
+    expect(() => {
+      result = classifyResponse({ status: 200, contentType: 'application/json', body: json });
+    }).not.toThrow();
+    expect(result).toBe('ok');
+  });
 });
 
 describe('assertNotEmpty', () => {

@@ -31,22 +31,24 @@ export class ShapeError extends Error {
 const HTML_START = /^\s*(<!doctype|<html)/i;
 
 /**
- * HTML markup within a single JSON string value. Used only inside per-leaf
- * scanning (see `weakMarkerApplies`), never against the whole body — see the
- * maintainer note above `classifyResponse` for why whole-body co-occurrence
- * was rejected.
- *
- * Carries one token beyond the set that matters for whole-document detection
- * (`!doctype`, `html`, `head`, `body`, `script`): `title`. Inside a single leaf
- * there is no distance limit, so a leaf carrying only a bare
- * `<title>...</title>` fragment — with none of the other five present — would
- * otherwise be missed. Stopped at that one addition rather than a broad
- * generic-tag pattern: a wider token set raises the odds of an unrelated
- * coincidental match inside one field with no concrete case motivating it,
- * which is exactly the kind of unverified widening this function's history
- * warns against.
+ * Document-level markup: tokens that appear only in a whole HTML page, never
+ * in an ordinary business-data fragment. No legitimate provider field
+ * contains `<!doctype html>` or a bare `<html>`/`<head>`/`<body>` tag —
+ * those mean an entire page was embedded, which only a gateway does. If any
+ * JSON leaf in the body carries one of these, treat the whole payload as
+ * page-carrying and trust a weak marker anywhere in the raw body — see
+ * `weakMarkerApplies` for why this must not be scoped to a single leaf.
  */
-const HTML_ANYWHERE = /<(!doctype|html|head|body|script|title)\b/i;
+const DOCUMENT_MARKUP = /<(!doctype|html|head|body)\b/i;
+
+/**
+ * Fragment-level markup: tokens that can plausibly occur inside ordinary
+ * prose (a job posting mentioning `<script>`, a bio quoting a page's
+ * `<title>`), so on their own they are not evidence that a whole page is
+ * embedded. These only count as a challenge signal when they co-occur with a
+ * weak marker in the *same* JSON leaf — see `weakMarkerApplies`.
+ */
+const FRAGMENT_MARKUP = /<(script|title)\b/i;
 
 /**
  * Markers split by ambiguity, because the discriminator is not whether the body
@@ -79,19 +81,30 @@ const CHALLENGE_MARKERS_WEAK = [
  * carry human-readable or gateway-rendered content — so keys are excluded
  * deliberately, not as an oversight. (Strong markers are unaffected: they are
  * scanned over the raw body text in `classifyResponse`, which covers keys too.)
+ *
+ * Iterative with an explicit work-list, not recursive. A recursive walker
+ * crashes with an uncaught `RangeError: Maximum call stack size exceeded`
+ * around 9,000 levels of object nesting — after `JSON.parse` has already
+ * succeeded (`JSON.parse` itself survives well past 20,000 levels), so no
+ * existing try/catch shields it, and it would propagate straight out of
+ * `classifyResponse`, whose contract is to always return one of three
+ * classifications. An explicit stack has no depth to guess at and cannot
+ * overflow, which is why it was chosen over a recursion-depth cap.
  */
-function collectStringLeaves(value: unknown, out: string[]): void {
-  if (typeof value === 'string') {
-    out.push(value);
-    return;
+function collectStringLeaves(root: unknown): string[] {
+  const leaves: string[] = [];
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (typeof value === 'string') {
+      leaves.push(value);
+    } else if (Array.isArray(value)) {
+      for (const v of value) stack.push(v);
+    } else if (value !== null && typeof value === 'object') {
+      for (const v of Object.values(value)) stack.push(v);
+    }
   }
-  if (Array.isArray(value)) {
-    for (const v of value) collectStringLeaves(v, out);
-    return;
-  }
-  if (value !== null && typeof value === 'object') {
-    for (const v of Object.values(value)) collectStringLeaves(v, out);
-  }
+  return leaves;
 }
 
 /**
@@ -103,30 +116,41 @@ function collectStringLeaves(value: unknown, out: string[]): void {
  * - Unparseable body: this is the branch that protects every real, raw-HTML
  *   challenge or block page. A real interstitial never parses as JSON, so it
  *   never reaches leaf-walking below — the whole body is scanned
- *   unconditionally, with no markup requirement and no distance limit. This is
- *   what makes leaf-scoping in the third branch safe: it can never make a real
- *   challenge page harder to catch, because real challenge pages don't take
- *   that branch.
+ *   unconditionally, with no markup requirement and no distance limit.
  * - Bare scalar or `null`: neither Apollo nor HarvestAPI ever returns a bare
  *   top-level string, number, boolean, or null — that shape alone is
  *   anomalous, so a marker counts regardless of markup. This is what keeps
  *   `'"just a moment"'` (valid JSON, no markup at all) firing; the first
  *   version of this function asked only whether the body parsed, which
  *   excused exactly this case.
- * - Object or array: real provider payloads live here, and a bio or job field
- *   legitimately containing "just a moment" or a stray `<script>` snippet must
- *   not, on its own or in combination with an unrelated field, abort a healthy
- *   run. So a marker only counts when the *same string leaf* that carries it
- *   also carries markup — e.g. a single `"html"` field wrapping an entire
- *   interstitial page. A `<script>` in one person's job field and "attention
- *   required" in a different person's bio, thousands of records away, land in
- *   different leaves and do not conjoin. Landing in the same field is a far
- *   stronger coincidence than landing anywhere in a multi-megabyte document,
- *   which is the residual this leaves — narrower, not gone. Do not widen this
- *   back to whole-body co-occurrence: that reopens the false positive this
- *   branch exists to close. (A character-distance window was tried instead and
- *   rejected — see the maintainer note above `classifyResponse` — because it
- *   reopens a false negative on real pages.)
+ * - Object or array: real provider payloads live here, and this is where the
+ *   two markup tiers matter (see `DOCUMENT_MARKUP` / `FRAGMENT_MARKUP` above).
+ *   A prior version of this branch required markup and marker to co-occur in
+ *   the *same* leaf, unconditionally. That fixed a legitimate roster false
+ *   positive (a `<script>` in one job field and "attention required" in a
+ *   different bio field must not conjoin) but broke on a real shape: a
+ *   gateway splitting a machine-readable error object from a sibling `"html"`
+ *   field holding the actual interstitial —
+ *   `{"error":{"title":"Attention Required"},"body":{"html":"<html>...</html>"}}`
+ *   — landed the marker and the markup in sibling leaves and classified `ok`.
+ *   That split is not coincidental; it is how a WAF or edge gateway
+ *   deliberately separates a machine-readable envelope from an embedded page.
+ *   So same-leaf scoping is now conditional on markup *tier*: if any leaf
+ *   anywhere in the payload carries document-level markup, a whole page is
+ *   embedded somewhere in this response, and a weak marker counts anywhere in
+ *   the raw body — recovering the split-envelope case. Only when no leaf
+ *   carries document-level markup does fragment-level markup fall back to
+ *   same-leaf scoping, which is what still protects the roster case (a
+ *   `<script>` fragment alone does not open whole-body scanning).
+ *
+ *   The residual this leaves: a legitimate field that itself contains real
+ *   document-level markup (an `<html>` fragment genuinely stored as data, not
+ *   as a challenge page) reopens whole-body scanning for every weak marker
+ *   elsewhere in the same response, exactly as round 2 did. This is accepted
+ *   as narrower than round 2's residual, not as absent: it requires an actual
+ *   `<!doctype>`/`<html>`/`<head>`/`<body>` token in a legitimate field, which
+ *   is a much rarer coincidence than a stray `<script>` snippet, but it is a
+ *   real, structural trade-off, not a hoped-for one.
  */
 function weakMarkerApplies(body: string): boolean {
   let parsed: unknown;
@@ -143,34 +167,66 @@ function weakMarkerApplies(body: string): boolean {
     return CHALLENGE_MARKERS_WEAK.some((m) => lower.includes(m));
   }
 
-  const leaves: string[] = [];
-  collectStringLeaves(parsed, leaves);
+  const leaves = collectStringLeaves(parsed);
+
+  if (leaves.some((leaf) => DOCUMENT_MARKUP.test(leaf))) {
+    // A whole page is embedded somewhere in this payload. Trust a weak marker
+    // anywhere in the raw body, the same as the unparseable branch — the
+    // marker need not live in the same leaf as the page it belongs to.
+    const lower = body.toLowerCase();
+    return CHALLENGE_MARKERS_WEAK.some((m) => lower.includes(m));
+  }
+
+  // No document-level markup anywhere: fall back to same-leaf co-location for
+  // fragment-level markup, which really does occur in ordinary prose.
   return leaves.some((leaf) => {
-    if (!HTML_ANYWHERE.test(leaf)) return false;
+    if (!FRAGMENT_MARKUP.test(leaf)) return false;
     const lower = leaf.toLowerCase();
     return CHALLENGE_MARKERS_WEAK.some((m) => lower.includes(m));
   });
 }
 
 /**
- * This function has had three specified fixes in a row that read as correct
- * and failed under execution: an unconditional marker scan that flagged a bio
- * for containing a common phrase; a parseability gate that excused a bare
- * quoted JSON string equal to a marker phrase; and a character-window
- * proximity rule that would have missed a real challenge phrase sitting a few
- * hundred bytes of ordinary `<head>` boilerplate away from the nearest tag —
- * measured, not assumed, at 571 characters from a dozen entirely ordinary
- * meta/link tags. None of these were wrong on inspection; they were wrong once traced
- * against a concrete adversarial input.
+ * This function has had four specified fixes in a row that read as correct
+ * and failed under execution:
+ *   1. An unconditional marker scan that flagged a bio for containing a
+ *      common phrase.
+ *   2. A parseability gate that excused a bare quoted JSON string equal to a
+ *      marker phrase.
+ *   3. A character-window proximity rule that would have missed a real
+ *      challenge phrase sitting a few hundred bytes of ordinary `<head>`
+ *      boilerplate away from the nearest tag — measured, not assumed, at 571
+ *      characters from a dozen entirely ordinary meta/link tags.
+ *   4. An unconditional same-leaf rule that fixed the roster false positive
+ *      but classified a split JSON envelope — a machine-readable error object
+ *      and an embedded HTML fragment in sibling fields, e.g.
+ *      `{"error":{"title":"Attention Required"},"body":{"html":"<html>...</html>"}}`
+ *      — as `ok`. A gateway splitting an envelope like that is deliberate, not
+ *      coincidental, so "same leaf" was too narrow a scope. This is also why
+ *      the walk over JSON leaves is iterative rather than recursive: a
+ *      recursive walker crashed the classifier outright — an uncaught
+ *      `RangeError` at ~9,000 levels of nesting, well past what `JSON.parse`
+ *      itself tolerates — turning a shape question into an unhandled
+ *      exception instead of any of this function's three return values.
+ * None of these were wrong on inspection; they were wrong once traced against
+ * a concrete adversarial input, or (for #4's crash) an adversarial shape rather
+ * than an adversarial value.
  *
- * Before changing this function or `weakMarkerApplies` above: hand-trace the
- * change against a concrete input, don't just read the new condition and agree
- * it sounds right. At minimum, re-verify these two after any change, because
- * every round so far has satisfied one by breaking the other:
- *   - a JSON-enveloped interstitial (markup and marker in the same field)
+ * Before changing this function, `weakMarkerApplies`, or `collectStringLeaves`
+ * above: hand-trace the change against a concrete input, don't just read the
+ * new condition and agree it sounds right. At minimum, re-verify these after
+ * any change, because every round so far has satisfied some by breaking
+ * another:
+ *   - a JSON-enveloped interstitial, markup and marker in the same field,
  *     must classify `auth`
- *   - a legitimate object with an ambiguous phrase in one field and unrelated
- *     markup in a different field must classify `ok`
+ *   - a split envelope, markup and marker in sibling fields, must classify
+ *     `auth` — "different field" is not the same question as "different part
+ *     of an unrelated record"
+ *   - a legitimate roster with an unrelated fragment tag (`<script>`, `<title>`)
+ *     in one field and an ambiguous phrase in a different, unrelated field
+ *     must classify `ok`
+ *   - a payload nested tens of thousands of levels deep must return a
+ *     classification, never throw
  */
 export function classifyResponse(opts: {
   status: number;
