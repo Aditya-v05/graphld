@@ -260,9 +260,113 @@ describe('normalizeHarvestProfiles — batching', () => {
       name: `Person ${i}`,
       experience: [{ companyName: `Company ${i}`, title: 'Zonal Coordinator, Special Projects' }],
     }));
-    const people = await normalizeHarvestProfiles(raws, opts({ llm: client }));
+    const { people } = await normalizeHarvestProfiles(raws, opts({ llm: client }));
     expect(people).toHaveLength(5);
     expect(calls).toBe(1);
+  });
+});
+
+describe('normalizeHarvestProfiles — failure envelope', () => {
+  const failureItem = {
+    element: null,
+    status: 404,
+    error: 'Profile not found',
+    query: 'https://www.linkedin.com/in/leah-kepping-hajizade/',
+    originalQuery: 'https://www.linkedin.com/in/leah-kepping-hajizade/',
+    retries: 1,
+    requestId: 'req-1',
+    entityId: null,
+  };
+
+  it('skips a failure item and counts it, reporting its failed query', async () => {
+    const { people, skipped, failedQueries } = await normalizeHarvestProfiles([failureItem], opts());
+    expect(people).toHaveLength(0);
+    expect(skipped).toBe(1);
+    expect(failedQueries).toEqual(['https://www.linkedin.com/in/leah-kepping-hajizade/']);
+  });
+
+  it('normalizes the good profiles in a mixed batch and still reports the failure', async () => {
+    const good = {
+      linkedinUrl: 'https://www.linkedin.com/in/good-one',
+      name: 'Good One',
+      experience: [{ companyName: 'Acme', title: 'Engineer' }],
+    };
+    const { people, skipped, failedQueries } = await normalizeHarvestProfiles(
+      [failureItem, good],
+      opts(),
+    );
+    expect(people).toHaveLength(1);
+    expect(people[0]!.name).toBe('Good One');
+    expect(skipped).toBe(1);
+    expect(failedQueries).toEqual(['https://www.linkedin.com/in/leah-kepping-hajizade/']);
+  });
+
+  it('treats a success item with no status field as a profile, not a failure', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/no-status',
+      name: 'No Status',
+    };
+    const { people, skipped } = await normalizeHarvestProfiles([raw], opts());
+    expect(skipped).toBe(0);
+    expect(people).toHaveLength(1);
+    expect(people[0]!.name).toBe('No Status');
+  });
+
+  it('unwraps a populated element rather than normalizing the outer envelope', async () => {
+    const raw = {
+      element: {
+        linkedinUrl: 'https://www.linkedin.com/in/wrapped',
+        name: 'Wrapped Person',
+        experience: [{ companyName: 'Acme', title: 'Engineer' }],
+      },
+    };
+    const { people, skipped } = await normalizeHarvestProfiles([raw], opts());
+    expect(skipped).toBe(0);
+    expect(people).toHaveLength(1);
+    expect(people[0]!.name).toBe('Wrapped Person');
+    expect(people[0]!.linkedinSlug).toBe('wrapped');
+  });
+});
+
+describe('normalizeHarvestProfile — company identity', () => {
+  it('prefers companyUniversalName over the display name for the entity id, but keeps the display name as entityNameRaw', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/exec',
+      name: 'An Exec',
+      experience: [
+        {
+          companyName: 'Bill & Melinda Gates Foundation',
+          companyUniversalName: 'gates-foundation',
+          title: 'Program Officer',
+        },
+      ],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    const company = p.affiliations.find((a) => a.entityKind === 'company')!;
+    expect(company.entityNameRaw).toBe('Bill & Melinda Gates Foundation');
+    // The id is derived from the slug, not from hashing the display name.
+    expect(company.entityId).not.toBe('company:name:bill melinda gates foundation');
+    expect(company.entityId).toBe('company:name:gates foundation');
+  });
+
+  it('still resolves via a domain-derived alias (entity-bridge) ahead of the slug fallback', async () => {
+    const aliases: AliasMap = {
+      'gates foundation': 'company:domain:gatesfoundation.org',
+    };
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/exec2',
+      name: 'Another Exec',
+      experience: [
+        {
+          companyName: 'Gates Foundation',
+          companyUniversalName: 'a-totally-different-slug',
+          title: 'Program Officer',
+        },
+      ],
+    };
+    const p = await normalizeHarvestProfile(raw, opts({ aliases }));
+    const company = p.affiliations.find((a) => a.entityKind === 'company')!;
+    expect(company.entityId).toBe('company:domain:gatesfoundation.org');
   });
 });
 

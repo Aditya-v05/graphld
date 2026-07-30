@@ -1,7 +1,7 @@
 import type { Entity, Person, Seniority } from '../types.js';
 import type { AppConfig } from '../config.js';
 import type { ScoringConfig } from '../score/config.js';
-import { peopleSearchBody } from '../providers/apollo.js';
+import { DEFAULT_MAX_ROSTER_PAGES, mergeRosterPages, peopleSearchBody } from '../providers/apollo.js';
 import { normalizeApolloPeople } from '../normalize/apollo.js';
 import { bridgeEntityAliases } from './entity-bridge.js';
 import { normalizeHarvestProfiles } from '../normalize/harvest.js';
@@ -29,6 +29,13 @@ export interface LookupResult {
   rendered: string;
   /** Eligible target-roster members the pruning cap left unenriched. */
   skipped: number;
+  /**
+   * True when `maxRosterPages` stopped the target-roster fetch before every
+   * reported page was retrieved. A truncated roster can miss the target
+   * entirely (see the "was not present in the roster" error below) or under-
+   * count colleagues for pruning, so this is surfaced rather than left silent.
+   */
+  rosterTruncated: boolean;
 }
 
 /**
@@ -45,11 +52,16 @@ export async function lookup(
   if (!targetSlug) throw new Error(`not a LinkedIn profile url: ${opts.targetUrl}`);
 
   // Target company roster: cheap, structured, gives us the target's identity
-  // and firmographics before anything is enriched.
-  const rosterRaw = await deps.apollo.search(
-    peopleSearchBody({ domain: opts.targetDomain, page: 1 }),
+  // and firmographics before anything is enriched. Paginated for the same
+  // reason as indexCompany: a one-page fetch would silently cover only a
+  // fraction of a real company, which here can mean wrongly reporting that
+  // the target has left rather than that the roster was incomplete.
+  const rosterPages = await deps.apollo.searchAllPages(
+    (page) => peopleSearchBody({ domain: opts.targetDomain, page }),
     `${opts.targetDomain} roster`,
+    { maxPages: deps.maxRosterPages ?? DEFAULT_MAX_ROSTER_PAGES },
   );
+  const rosterRaw = mergeRosterPages(rosterPages.responses);
   const rosterNorm = await normalizeApolloPeople(rosterRaw, {
     side: 'external',
     aliases: deps.aliases,
@@ -89,7 +101,7 @@ export async function lookup(
   // and every affiliation there loses its size estimate. See entity-bridge.
   const aliases = bridgeEntityAliases(deps.aliases, rosterNorm.entities);
 
-  const deep = await normalizeHarvestProfiles(profilesRaw, {
+  const { people: deep } = await normalizeHarvestProfiles(profilesRaw, {
     side: 'external',
     aliases,
     llm: deps.llm,
@@ -150,5 +162,6 @@ export async function lookup(
     entity,
     rendered: renderResult(result, names),
     skipped,
+    rosterTruncated: rosterPages.truncated,
   };
 }

@@ -103,9 +103,13 @@ function makeDeps(): { deps: IndexDeps; calls: string[] } {
   const calls: string[] = [];
 
   const apollo = {
-    async search(_body: Record<string, unknown>, _ctx: string) {
-      calls.push('apollo.search');
-      return APOLLO_RAW;
+    async searchAllPages(
+      _bodyFor: (page: number) => Record<string, unknown>,
+      _ctx: string,
+      _opts?: { maxPages?: number },
+    ) {
+      calls.push('apollo.searchAllPages');
+      return { responses: [APOLLO_RAW], totalPages: 1, pagesFetched: 1, truncated: false };
     },
   } as unknown as IndexDeps['apollo'];
 
@@ -131,6 +135,7 @@ function makeDeps(): { deps: IndexDeps; calls: string[] } {
       aliases: { stripe: 'company:stripe', mit: 'school:mit' },
       now: NOW,
       fetchedAt: FETCHED,
+      maxRosterPages: 20,
     },
     calls,
   };
@@ -155,7 +160,7 @@ describe('indexCompany — orchestration', () => {
   it('calls both indexers and then enriches the union once', async () => {
     const { deps, calls } = makeDeps();
     await indexCompany(deps, opts);
-    expect(calls).toContain('apollo.search');
+    expect(calls).toContain('apollo.searchAllPages');
     expect(calls).toContain('harvest.employees');
     expect(calls.filter((c) => c.startsWith('harvest.profiles'))).toHaveLength(1);
   });
@@ -261,5 +266,49 @@ describe('indexCompany — diagnostics', () => {
     );
     expect(atOurco.length).toBeGreaterThan(0);
     expect(atOurco.every((a) => a.sizeEst !== null)).toBe(true);
+  });
+});
+
+describe('indexCompany — roster pagination reporting', () => {
+  it('reports the pages fetched and total_pages from a fully-paginated roster', async () => {
+    const { deps } = makeDeps();
+    (deps.apollo as unknown as {
+      searchAllPages: (
+        bodyFor: (page: number) => Record<string, unknown>,
+        ctx: string,
+        opts?: { maxPages?: number },
+      ) => Promise<{ responses: unknown[]; totalPages: number | null; pagesFetched: number; truncated: boolean }>;
+    }).searchAllPages = async () => ({
+      responses: [APOLLO_RAW],
+      totalPages: 3,
+      pagesFetched: 3,
+      truncated: false,
+    });
+
+    const { coverage } = await indexCompany(deps, opts);
+    expect(coverage.apolloRosterPages).toBe(3);
+    expect(coverage.apolloRosterTotalPages).toBe(3);
+    expect(coverage.apolloRosterTruncated).toBe(false);
+  });
+
+  it('surfaces truncation rather than reporting a partial roster as complete', async () => {
+    const { deps } = makeDeps();
+    (deps.apollo as unknown as {
+      searchAllPages: (
+        bodyFor: (page: number) => Record<string, unknown>,
+        ctx: string,
+        opts?: { maxPages?: number },
+      ) => Promise<{ responses: unknown[]; totalPages: number | null; pagesFetched: number; truncated: boolean }>;
+    }).searchAllPages = async () => ({
+      responses: [APOLLO_RAW],
+      totalPages: 200,
+      pagesFetched: 20,
+      truncated: true,
+    });
+
+    const { coverage } = await indexCompany(deps, opts);
+    expect(coverage.apolloRosterTruncated).toBe(true);
+    expect(coverage.apolloRosterPages).toBe(20);
+    expect(coverage.apolloRosterTotalPages).toBe(200);
   });
 });

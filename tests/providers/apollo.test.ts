@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ApolloClient, peopleSearchBody } from '../../src/providers/apollo.js';
+import { ApolloClient, mergeRosterPages, peopleSearchBody } from '../../src/providers/apollo.js';
 import { DiskCache } from '../../src/providers/cache.js';
 import { AuthExpiredError, ProviderError } from '../../src/providers/errors.js';
 

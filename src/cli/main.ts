@@ -11,6 +11,7 @@ import { openDb } from '../store/db.js';
 import { loadPeople } from '../store/people.js';
 import { indexCompany, type IndexDeps } from '../pipeline/index-company.js';
 import { lookup } from '../pipeline/lookup.js';
+import { resolveCompanyFromProfile } from '../pipeline/resolve-company.js';
 import { loadEvalCases, evaluateCase, renderEvalReport } from './eval.js';
 import { AuthExpiredError } from '../providers/errors.js';
 
@@ -37,10 +38,15 @@ const originalEnv = new Map(Object.entries(process.env) as Array<[string, string
 const USAGE = `graphld
 
   graphld auth:check
-  graphld index  --domain <ourco.com> --company-url <linkedin company url>
-  graphld lookup --url <target linkedin profile url> --domain <target.com> [--limit N]
+  graphld index  --me <your linkedin profile url> [--domain <override>] [--company-url <override>]
+  graphld lookup --url <target linkedin profile url> [--domain <override>] [--limit N]
   graphld eval
   graphld help
+
+Both commands derive the company (name, domain, LinkedIn url) from the given
+profile via a HarvestAPI scrape + Apollo company search. --domain and
+--company-url are overrides: supply either to skip resolution for that field
+and use your own value instead — useful when resolution guesses wrong.
 `;
 
 const KNOWN_COMMANDS = new Set(['auth:check', 'index', 'lookup', 'eval']);
@@ -141,14 +147,41 @@ async function main(): Promise<void> {
     aliases: loadMergedAliases(),
     now: yearMonthNow(),
     fetchedAt: isoNow(),
+    maxRosterPages: app.apollo.maxRosterPages,
   };
 
   if (command === 'index') {
-    const r = await indexCompany(deps, {
-      domain: required('domain'),
-      companyUrl: required('company-url'),
-      side: 'internal',
-    });
+    const domainOverride = arg('domain');
+    const companyUrlOverride = arg('company-url');
+
+    let domain: string;
+    let companyUrl: string;
+
+    if (domainOverride && companyUrlOverride) {
+      // Both supplied: skip resolution entirely, no --me needed.
+      domain = domainOverride;
+      companyUrl = companyUrlOverride;
+    } else {
+      const me = arg('me');
+      if (!me) {
+        console.error(
+          `missing --me <profile url> (or supply both --domain and --company-url)\n\n${USAGE}`,
+        );
+        process.exit(2);
+        return;
+      }
+      const resolved = await resolveCompanyFromProfile(deps, me);
+      console.log(
+        `resolved company: ${resolved.companyName} (${resolved.domain}) ` +
+          `[confidence: ${resolved.confidence}, matched by: ${resolved.matchedBy}]`,
+      );
+      // Per-field overrides win even when resolution ran, so a known-correct
+      // value is never blocked by a fuzzy match on the other field.
+      domain = domainOverride ?? resolved.domain;
+      companyUrl = companyUrlOverride ?? resolved.companyUrl;
+    }
+
+    const r = await indexCompany(deps, { domain, companyUrl, side: 'internal' });
 
     console.log(`indexed ${r.indexed} people\n`);
     console.log('coverage:');
@@ -173,11 +206,23 @@ async function main(): Promise<void> {
 
   if (command === 'lookup') {
     const limitRaw = arg('limit');
+    const targetUrl = required('url');
+
+    let targetDomain = arg('domain');
+    if (!targetDomain) {
+      const resolved = await resolveCompanyFromProfile(deps, targetUrl);
+      console.log(
+        `resolved target company: ${resolved.companyName} (${resolved.domain}) ` +
+          `[confidence: ${resolved.confidence}, matched by: ${resolved.matchedBy}]`,
+      );
+      targetDomain = resolved.domain;
+    }
+
     const r = await lookup(
       { ...deps, cfg: loadScoringConfig(), app },
       {
-        targetUrl: required('url'),
-        targetDomain: required('domain'),
+        targetUrl,
+        targetDomain,
         ...(limitRaw !== undefined ? { limit: Number(limitRaw) } : {}),
       },
     );
@@ -185,6 +230,12 @@ async function main(): Promise<void> {
     if (r.skipped > 0) {
       console.log(
         `\n(${r.skipped} eligible roster members were not enriched — raise pruning.max_enrich to widen.)`,
+      );
+    }
+    if (r.rosterTruncated) {
+      console.log(
+        '\n(the target-company roster fetch hit apollo.max_roster_pages before finishing — ' +
+          'results may be based on an incomplete roster.)',
       );
     }
     return;

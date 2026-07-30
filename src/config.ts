@@ -18,6 +18,9 @@ const AppConfigSchema = z.object({
     min_delay_ms: z.number().int().nonnegative(),
     jitter_ms: z.number().int().nonnegative(),
   }),
+  apollo: z.object({
+    max_roster_pages: z.number().int().positive(),
+  }),
 });
 
 export interface AppConfig {
@@ -26,6 +29,7 @@ export interface AppConfig {
   displayFloor: number;
   pruning: { seniorityFloor: string; maxEnrich: number };
   pacing: { minDelayMs: number; jitterMs: number };
+  apollo: { maxRosterPages: number };
 }
 
 export function loadAppConfig(path = 'config/app.toml'): AppConfig {
@@ -45,6 +49,9 @@ export function loadAppConfig(path = 'config/app.toml'): AppConfig {
     pacing: {
       minDelayMs: raw.pacing.min_delay_ms,
       jitterMs: raw.pacing.jitter_ms,
+    },
+    apollo: {
+      maxRosterPages: raw.apollo.max_roster_pages,
     },
   };
 }

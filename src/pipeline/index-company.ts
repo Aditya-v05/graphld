@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { Entity, Person, Side, YearMonth } from '../types.js';
 import type { ApolloClient } from '../providers/apollo.js';
-import { peopleSearchBody } from '../providers/apollo.js';
+import { DEFAULT_MAX_ROSTER_PAGES, mergeRosterPages, peopleSearchBody } from '../providers/apollo.js';
 import type { HarvestClient } from '../providers/harvest.js';
 import type { LlmClient } from '../providers/llm.js';
 import { normalizeApolloPeople } from '../normalize/apollo.js';
@@ -24,6 +24,8 @@ export interface IndexDeps {
   aliases: AliasMap;
   now: YearMonth;
   fetchedAt: string;
+  /** Ceiling on Apollo roster pages. See `config/app.toml`'s `apollo.max_roster_pages`. */
+  maxRosterPages: number;
 }
 
 /**
@@ -41,6 +43,16 @@ export interface CoverageReport {
   unionUrls: number;
   apolloOnlyUrls: number;
   apolloIncrementalPct: number;
+  /** Apollo roster pages actually fetched (cache hits included). */
+  apolloRosterPages: number;
+  /** `pagination.total_pages` from the first page, or null if Apollo never reported one. */
+  apolloRosterTotalPages: number | null;
+  /**
+   * True when `maxRosterPages` stopped the fetch before every reported page was
+   * retrieved. A silent cap here would read as "we indexed everyone" when the
+   * roster was only partially covered — see docs/provider-shapes.md.
+   */
+  apolloRosterTruncated: boolean;
 }
 
 function toRecord(v: unknown): Record<string, unknown> {
@@ -92,11 +104,16 @@ export async function indexCompany(
 ): Promise<{ indexed: number; coverage: CoverageReport; unresolvedEntities: string[] }> {
   drainUnresolved(); // start clean so the report describes only this run
 
-  // Tier 1: Apollo roster — cheap, structured, gives firmographics.
-  const apolloRaw = await deps.apollo.search(
-    peopleSearchBody({ domain: opts.domain, page: 1 }),
+  // Tier 1: Apollo roster — cheap, structured, gives firmographics. Paginated:
+  // a real company's roster is frequently many pages (a probed company had
+  // total_entries: 813), and page 1 alone would silently index a fraction of
+  // it. See docs/provider-shapes.md.
+  const rosterPages = await deps.apollo.searchAllPages(
+    (page) => peopleSearchBody({ domain: opts.domain, page }),
     `${opts.domain} roster`,
+    { maxPages: deps.maxRosterPages ?? DEFAULT_MAX_ROSTER_PAGES },
   );
+  const apolloRaw = mergeRosterPages(rosterPages.responses);
   const apolloNorm = await normalizeApolloPeople(apolloRaw, {
     side: opts.side,
     aliases: deps.aliases,
@@ -125,6 +142,9 @@ export async function indexCompany(
     unionUrls: union.size,
     apolloOnlyUrls,
     apolloIncrementalPct: union.size === 0 ? 0 : (apolloOnlyUrls / union.size) * 100,
+    apolloRosterPages: rosterPages.pagesFetched,
+    apolloRosterTotalPages: rosterPages.totalPages,
+    apolloRosterTruncated: rosterPages.truncated,
   };
 
   // Tier 3: deep enrichment, once, over the deduplicated union — never per-source.
@@ -133,7 +153,7 @@ export async function indexCompany(
   // Harvest position with no domain resolves to the same id. See entity-bridge.
   const aliases = bridgeEntityAliases(deps.aliases, apolloNorm.entities);
 
-  const harvestPeople = await normalizeHarvestProfiles(profilesRaw, {
+  const { people: harvestPeople } = await normalizeHarvestProfiles(profilesRaw, {
     side: opts.side,
     aliases,
     llm: deps.llm,

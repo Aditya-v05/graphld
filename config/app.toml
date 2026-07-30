@@ -24,3 +24,15 @@ max_enrich = 80
 [pacing]
 min_delay_ms = 1500
 jitter_ms = 1200
+
+[apollo]
+# Roster fetches paginate until Apollo's own pagination.total_pages is
+# reached, an empty page is returned, or this ceiling — whichever comes
+# first. A run that hits the ceiling is reported as truncated rather than
+# silently passed off as complete.
+#
+# Apollo's app endpoint caps per_page at 25 (verified: 50+ returns HTTP 422
+# "Per Page Limit Crossed"), so the arithmetic is 25 per page, not 100.
+# 40 pages therefore covers a 1,000-person company — which is the top of
+# graphld's stated target range.
+max_roster_pages = 40

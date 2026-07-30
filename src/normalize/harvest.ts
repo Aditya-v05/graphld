@@ -8,7 +8,7 @@ import type {
   SourceRef,
 } from '../types.js';
 import { currentEnd, unknownEndpoint } from '../types.js';
-import { childEntityId, resolveEntityId, type AliasMap } from '../entities.js';
+import { childEntityId, normalizeEntityName, resolveEntityId, type AliasMap } from '../entities.js';
 import { canonicalSlug, personId } from '../identity.js';
 import { parseEndpoint, parseInterval, parseYearRange } from './dates.js';
 import { inferRoles, type RoleFacts } from './roles.js';
@@ -65,6 +65,8 @@ export interface HarvestAccessors {
   positions(o: Record<string, unknown>): unknown[];
   positionCompany(pos: Record<string, unknown>): string | null;
   positionCompanyDomain(pos: Record<string, unknown>): string | null;
+  /** LinkedIn's own canonical slug for the employer, e.g. `"gates-foundation"` — more stable than the display name. */
+  positionCompanySlug(pos: Record<string, unknown>): string | null;
   positionTitle(pos: Record<string, unknown>): string | null;
   positionDescription(pos: Record<string, unknown>): string | null;
   positionStart(pos: Record<string, unknown>): unknown;
@@ -119,6 +121,8 @@ export const defaultHarvestAccessors: HarvestAccessors = {
     asString(pos['companyName'] ?? pos['company'] ?? pos['organizationName'] ?? pos['companyTitle']),
   positionCompanyDomain: (pos) =>
     asString(pos['companyDomain'] ?? pos['companyWebsite'] ?? pos['companyUrl']),
+  positionCompanySlug: (pos) =>
+    asString(pos['companyUniversalName'] ?? pos['companySlug'] ?? pos['universalName']),
   positionTitle: (pos) => asString(pos['title'] ?? pos['position'] ?? pos['role'] ?? pos['positionTitle']),
   positionDescription: (pos) => asString(pos['description'] ?? pos['summary']),
   positionStart: (pos) => pos['startDate'] ?? pos['start'] ?? pos['from'] ?? null,
@@ -154,6 +158,65 @@ export const defaultHarvestAccessors: HarvestAccessors = {
   recommendationCompany: (r) => asString(r['company'] ?? r['companyName'] ?? r['organizationName']),
   recommendationText: (r) => asString(r['text'] ?? r['recommendationText'] ?? r['content']),
 };
+
+/**
+ * True for the profile-scraper actor's failure envelope: `{ element: null,
+ * status: 404, error: 'Profile not found', query, originalQuery, ... }`. The
+ * success envelope has no `status` field at all, so a missing `status` must
+ * never be read as a failure signal — only a `status` that is present and not
+ * `200`, or a present and non-null `error`, counts. Detection is deliberately
+ * permissive (either signal is enough) so a differently-shaped failure from
+ * the same actor is still caught.
+ */
+function isHarvestFailure(o: Record<string, unknown>): boolean {
+  const hasStatus = Object.prototype.hasOwnProperty.call(o, 'status') && o['status'] !== undefined;
+  if (hasStatus && o['status'] !== 200) return true;
+  const hasError = Object.prototype.hasOwnProperty.call(o, 'error');
+  if (hasError && o['error'] !== null && o['error'] !== undefined) return true;
+  return false;
+}
+
+/**
+ * The probe only ever saw `element: null` on failures, but the field's mere
+ * existence implies the actor may wrap a success payload in `element` under
+ * some configuration. If it is ever a populated object, normalize that rather
+ * than the outer envelope; otherwise fall through to the item itself.
+ */
+function unwrapElement(o: Record<string, unknown>): Record<string, unknown> {
+  const element = o['element'];
+  if (element !== null && typeof element === 'object' && !Array.isArray(element)) {
+    return element as Record<string, unknown>;
+  }
+  return o;
+}
+
+/**
+ * Resolves a position's employer to an entity id, in priority order: a real
+ * domain (rare for Harvest, but honored if ever supplied); an alias — whether
+ * hand-curated or bridged in from Apollo's domain-derived entities (see
+ * `pipeline/entity-bridge.ts`) — keyed on the employer's *display* name, since
+ * that is what both the alias file and the bridge key on; and only then
+ * LinkedIn's own canonical slug, preferred over hashing the display name
+ * because the same employer's display string varies across scraped profiles
+ * ("Gates Foundation" vs "Bill & Melinda Gates Foundation") while the slug
+ * does not. The alias check happens before the slug fallback specifically so
+ * the entity-bridge keeps working: it never registers an alias under a slug.
+ */
+function resolveCompanyId(
+  displayName: string,
+  slug: string | null,
+  domain: string | null,
+  aliases: AliasMap,
+): string {
+  if (domain) {
+    return resolveEntityId('company', { name: displayName, domain }, aliases);
+  }
+
+  const aliasHit = aliases[normalizeEntityName(displayName)];
+  if (aliasHit && aliasHit.startsWith('company:')) return aliasHit;
+
+  return resolveEntityId('company', { name: slug ?? displayName }, aliases);
+}
 
 function bareSlug(raw: string | null): string | null {
   if (!raw) return null;
@@ -236,9 +299,10 @@ function buildAffiliations(
   const affiliations: Affiliation[] = [];
 
   positions.forEach(({ pos, companyName }, idx) => {
-    const companyId = resolveEntityId(
-      'company',
-      { name: companyName, domain: acc.positionCompanyDomain(pos) },
+    const companyId = resolveCompanyId(
+      companyName,
+      acc.positionCompanySlug(pos),
+      acc.positionCompanyDomain(pos),
       opts.aliases,
     );
     const interval = parseInterval(acc.positionStart(pos), acc.positionEnd(pos));
@@ -378,18 +442,53 @@ function buildAffiliations(
   return affiliations;
 }
 
+/** What `normalizeHarvestProfiles` did with a batch: the people it built, plus what it had to throw away. */
+export interface HarvestNormalizeResult {
+  people: Person[];
+  /** Count of items that were the failure envelope, not a profile. */
+  skipped: number;
+  /** The `query`/`originalQuery` URL named by each skipped failure item, when one was present. */
+  failedQueries: string[];
+}
+
 /**
  * Deep-source normaliser. Harvest is the only provider returning dated
  * history, so it is the only source of bridge edges: every affiliation here
  * carries a real (if sometimes unknown) interval, never a manufactured one.
  *
+ * The profile-scraper actor returns two envelopes in the same dataset: a bare
+ * profile on success, or `{ element: null, status, error, query,
+ * originalQuery, ... }` on failure — Apollo-sourced profile URLs are
+ * sometimes truncated, and feeding a truncated URL to HarvestAPI is exactly
+ * what produces one of these. Failure items carry no identity fields at all,
+ * so they are filtered out before any of the accessors below ever see them,
+ * and the caller gets a count plus the failed queries back rather than a
+ * batch that silently lost a fraction of its people.
+ *
  * Role strings across every profile are batched into a single `inferRoles`
  * call rather than one per profile, since it batches LLM requests internally
  * and per-profile calls would multiply traffic by the profile count.
  */
-export async function normalizeHarvestProfiles(raws: unknown[], opts: NormalizeOpts): Promise<Person[]> {
+export async function normalizeHarvestProfiles(
+  raws: unknown[],
+  opts: NormalizeOpts,
+): Promise<HarvestNormalizeResult> {
   const acc = defaultHarvestAccessors;
-  const profiles = raws.map(toObject);
+
+  let skipped = 0;
+  const failedQueries: string[] = [];
+  const profiles: Record<string, unknown>[] = [];
+  for (const raw of raws) {
+    const o = toObject(raw);
+    if (isHarvestFailure(o)) {
+      skipped += 1;
+      const query = asString(o['query'] ?? o['originalQuery']);
+      if (query) failedQueries.push(query);
+      continue;
+    }
+    profiles.push(unwrapElement(o));
+  }
+
   const positionsByProfile = collectPositions(profiles, acc);
 
   const roleItems = positionsByProfile.flatMap((positions) =>
@@ -449,11 +548,11 @@ export async function normalizeHarvestProfiles(raws: unknown[], opts: NormalizeO
     });
   }
 
-  return people;
+  return { people, skipped, failedQueries };
 }
 
 /** Convenience wrapper for the common one-profile call site. */
 export async function normalizeHarvestProfile(raw: unknown, opts: NormalizeOpts): Promise<Person> {
-  const [person] = await normalizeHarvestProfiles([raw], opts);
-  return person!;
+  const { people } = await normalizeHarvestProfiles([raw], opts);
+  return people[0]!;
 }

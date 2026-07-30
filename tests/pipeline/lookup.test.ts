@@ -26,6 +26,7 @@ const app: AppConfig = {
   displayFloor: 0.15,
   pruning: { seniorityFloor: 'director', maxEnrich: 10 },
   pacing: { minDelayMs: 0, jitterMs: 0 },
+  apollo: { maxRosterPages: 20 },
 };
 
 /** Our champion: overlapped with the target company's VP Marketing at Stripe. */
@@ -134,8 +135,8 @@ function makeDeps(): { deps: LookupDeps; profileCalls: string[][] } {
   const profileCalls: string[][] = [];
 
   const apollo = {
-    async search() {
-      return ACME_ROSTER_RAW;
+    async searchAllPages() {
+      return { responses: [ACME_ROSTER_RAW], totalPages: 1, pagesFetched: 1, truncated: false };
     },
   } as unknown as LookupDeps['apollo'];
 
@@ -160,6 +161,7 @@ function makeDeps(): { deps: LookupDeps; profileCalls: string[][] } {
       aliases: { stripe: 'company:stripe' },
       now: NOW,
       fetchedAt: '2026-07-30T00:00:00.000Z',
+      maxRosterPages: 20,
       cfg,
       app,
     },
@@ -258,5 +260,27 @@ describe('lookup — no path', () => {
     const r = await lookup(deps, opts);
     expect(r.result.shown).toHaveLength(0);
     expect(r.rendered).toMatch(/no strong path/i);
+  });
+});
+
+describe('lookup — target-roster pagination', () => {
+  it('surfaces a truncated target-company roster fetch rather than reporting it as complete', async () => {
+    const { deps } = makeDeps();
+    const truncated = {
+      ...deps,
+      apollo: {
+        async searchAllPages() {
+          return { responses: [ACME_ROSTER_RAW], totalPages: 50, pagesFetched: 20, truncated: true };
+        },
+      } as unknown as LookupDeps['apollo'],
+    };
+    const r = await lookup(truncated, opts);
+    expect(r.rosterTruncated).toBe(true);
+  });
+
+  it('reports an untruncated fetch as such', async () => {
+    const { deps } = makeDeps();
+    const r = await lookup(deps, opts);
+    expect(r.rosterTruncated).toBe(false);
   });
 });
