@@ -317,3 +317,43 @@ describe('inferRoles', () => {
     expect(n).toBe(0);
   });
 });
+
+describe('ruleInferRole — IC-track manager titles', () => {
+  it('reads Product Manager as an individual contributor, not a rank', () => {
+    // "manager" names the job here. Letting the generic rule claim it overstates
+    // the tier and skews the seniority-distance factor in scoring.
+    expect(ruleInferRole('Product Manager').seniority?.value).toBe('ic');
+    expect(ruleInferRole('Program Manager').seniority?.value).toBe('ic');
+    expect(ruleInferRole('Account Manager').seniority?.value).toBe('ic');
+  });
+
+  it('still lifts a senior IC-track manager', () => {
+    expect(ruleInferRole('Senior Product Manager').seniority?.value).toBe('senior_ic');
+    expect(ruleInferRole('Staff Product Manager').seniority?.value).toBe('senior_ic');
+  });
+
+  it('leaves a genuine people-manager title alone', () => {
+    expect(ruleInferRole('Engineering Manager').seniority?.value).toBe('manager');
+    expect(ruleInferRole('Sales Manager').seniority?.value).toBe('manager');
+  });
+
+  it('does not let the exception outrank a real seniority marker', () => {
+    expect(ruleInferRole('Director of Product Management').seniority?.value).toBe('director');
+    expect(ruleInferRole('VP, Product Manager').seniority?.value).toBe('vp');
+  });
+});
+
+describe('ruleInferRole — country and region tails are never units', () => {
+  it('rejects countries and regions as unit names', () => {
+    // A country tail becoming a unit would cap thousands of people at ~120 and
+    // inflate an edge between strangers.
+    for (const tail of ['India', 'Poland', 'EMEA', 'LATAM', 'Asia Pacific', 'Nordics', 'Global']) {
+      expect(ruleInferRole(`Analyst, ${tail}`).narrower, tail).toBeNull();
+    }
+  });
+
+  it('still treats an unrecognised city tail as a unit, which is same-office signal', () => {
+    const r = ruleInferRole('Analyst, Kraków');
+    expect(r.narrower?.kind).toBe('company_unit');
+  });
+});

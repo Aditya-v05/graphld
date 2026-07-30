@@ -41,6 +41,15 @@ export const ROLE_BATCH = 25;
 // ---------------------------------------------------------------------------
 
 /** Ordered highest-signal first: the first match wins, so "Senior Director" reads as director. */
+/**
+ * Titles where "manager" is part of the job name rather than a statement of rank.
+ * A Product Manager, Programme Manager or Account Manager is conventionally an
+ * individual contributor, so letting the generic manager rule claim them
+ * overstates their tier and skews the seniority-distance factor in scoring.
+ * Checked before SENIORITY_RULES; the senior/staff prefix still upgrades them.
+ */
+const IC_TRACK_MANAGER = /\b(product|program|programme|project|account|community|brand|category|partner|engagement|delivery)\s+manager\b/i;
+
 const SENIORITY_RULES: Array<[RegExp, Seniority]> = [
   [/\b(co-?founder|founder)\b/i, 'founder'],
   [/\b(c[a-z]{1,2}o|chief\s+\w+(?:\s+\w+)?\s+officer|chief\s+of\s+staff)\b/i, 'cxo'],
@@ -146,12 +155,37 @@ const LOCATION_SET = new Set<string>([
   'london', 'new york', 'nyc', 'sf', 'san francisco', 'singapore', 'dubai',
   'berlin', 'paris', 'tokyo', 'sydney', 'toronto', 'austin', 'seattle',
   'boston', 'chicago', 'amsterdam', 'dublin', 'los angeles',
-  // countries / regions
-  'india', 'uk', 'usa', 'us', 'united states', 'united kingdom', 'canada',
-  'germany', 'france', 'japan', 'australia', 'ireland', 'netherlands',
-  'emea', 'apac',
+  // Countries and regions matter far more than cities here, and unlike cities
+  // they are a closed set worth covering properly.
+  //
+  // An unrecognised *city* falling through to `company_unit` is tolerable, even
+  // useful: two people sharing "…|krakow" at one employer really were in the same
+  // office, and same-office co-location is genuine narrowing at a large company.
+  //
+  // An unrecognised *country or region* falling through is not. "India" at a
+  // 50,000-person employer would become a unit capped at ~120 people while
+  // actually covering thousands, inflating an edge between two strangers. So this
+  // list errs toward completeness on countries and regions specifically.
+  'india', 'uk', 'usa', 'us', 'u.s.', 'u.s.a.', 'united states', 'united kingdom',
+  'england', 'scotland', 'wales', 'canada', 'mexico', 'brazil', 'argentina',
+  'chile', 'colombia', 'peru',
+  'germany', 'france', 'spain', 'portugal', 'italy', 'netherlands', 'belgium',
+  'switzerland', 'austria', 'sweden', 'norway', 'denmark', 'finland', 'iceland',
+  'ireland', 'poland', 'czechia', 'czech republic', 'hungary', 'romania',
+  'greece', 'turkey', 'ukraine', 'russia', 'estonia', 'latvia', 'lithuania',
+  'china', 'japan', 'south korea', 'korea', 'taiwan', 'hong kong', 'vietnam',
+  'thailand', 'malaysia', 'indonesia', 'philippines', 'pakistan', 'bangladesh',
+  'sri lanka', 'nepal',
+  'australia', 'new zealand',
+  'israel', 'uae', 'united arab emirates', 'saudi arabia', 'qatar', 'kuwait',
+  'egypt', 'south africa', 'nigeria', 'kenya', 'ghana', 'morocco',
+  // multi-country regions
+  'emea', 'apac', 'apj', 'latam', 'anz', 'na', 'north america', 'south america',
+  'latin america', 'europe', 'asia', 'asia pacific', 'middle east', 'africa',
+  'mena', 'dach', 'benelux', 'nordics', 'iberia', 'global', 'worldwide',
+  'international',
   // work arrangement
-  'remote', 'hybrid',
+  'remote', 'hybrid', 'on-site', 'onsite', 'work from home', 'wfh',
 ]);
 
 function isLocationSegment(segment: string): boolean {
@@ -239,6 +273,15 @@ export function ruleInferRole(roleRaw: string): RoleFacts {
   let seniority: Derived<Seniority> | null = null;
   for (const [re, value] of SENIORITY_RULES) {
     if (re.test(t)) { seniority = { value, confidence: 0.92 }; break; }
+  }
+
+  // The IC-track exception corrects the generic manager rule and nothing else, so
+  // it applies only when that rule is what matched. Running it earlier would let
+  // "VP, Product Manager" or "Director of Product Management" be demoted to IC.
+  if (seniority?.value === 'manager' && IC_TRACK_MANAGER.test(t)) {
+    seniority = /\b(senior|sr\.?|staff|principal|lead)\b/i.test(t)
+      ? { value: 'senior_ic', confidence: 0.88 }
+      : { value: 'ic', confidence: 0.88 };
   }
 
   let fn: Derived<Function_> | null = null;
