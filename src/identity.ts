@@ -7,7 +7,20 @@ export interface IdentityKey {
   primaryOrgId: string | null;
 }
 
-const PROFILE_PATH = /(?:^|\.)linkedin\.com\/in\/([^/?#]+)/i;
+/**
+ * Matches the `/in/<slug>` portion of a LinkedIn profile URL.
+ *
+ * The leading `(?:^|[./])` accepts three real shapes: a bare `linkedin.com/...`
+ * at the start of the string, a subdomain form where a `.` precedes the host
+ * (`www.linkedin.com`, `in.linkedin.com`), and a scheme-prefixed form with no
+ * subdomain (`https://linkedin.com/...`), where the preceding character is the
+ * `/` of `//`. Requiring one of those three prevents a lookalike host such as
+ * `mylinkedin.com` or `notlinkedin.com` from matching.
+ *
+ * `;` is excluded from the slug so legacy matrix parameters
+ * (`/in/jsmith;jsessionid=...`) do not become part of the identity.
+ */
+const PROFILE_PATH = /(?:^|[./])linkedin\.com\/in\/([^/?#;]+)/i;
 
 /**
  * Reduce any LinkedIn profile URL shape to its `/in/<slug>` component,

@@ -28,6 +28,30 @@ describe('canonicalSlug', () => {
     expect(canonicalSlug('https://www.linkedin.com/in/jos%C3%A9-garcia')).toBe('josé-garcia');
   });
 
+  it('handles a scheme with no www subdomain', () => {
+    expect(canonicalSlug('https://linkedin.com/in/jane-doe-8a1')).toBe('jane-doe-8a1');
+    expect(canonicalSlug('http://linkedin.com/in/jane-doe-8a1')).toBe('jane-doe-8a1');
+  });
+
+  it('collapses the www and no-www forms to the same slug', () => {
+    // Two sources holding the same person must dedup on slug; if one form nulls
+    // out, the pair falls to name+org, which must not merge, and one person
+    // becomes two ranked records.
+    expect(canonicalSlug('https://linkedin.com/in/janedoe87'))
+      .toBe(canonicalSlug('https://www.linkedin.com/in/janedoe87'));
+  });
+
+  it('strips legacy matrix parameters from the slug', () => {
+    expect(canonicalSlug('https://www.linkedin.com/in/jsmith;jsessionid=ABC123')).toBe('jsmith');
+  });
+
+  it('rejects lookalike hosts', () => {
+    expect(canonicalSlug('https://mylinkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://notlinkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com.evil.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://evil.com/redirect?to=linkedin.com/in/jane')).toBeNull();
+  });
+
   it('returns null for a company url', () => {
     expect(canonicalSlug('https://www.linkedin.com/company/acme')).toBeNull();
   });
