@@ -96,11 +96,18 @@ describe('overlapMonths — unknown endpoints degrade confidence, never invent c
     expect(r.confidence).toBeCloseTo(0.9 * 0.55, 5);
   });
 
-  it('returns zero months and low confidence when both endpoints of one side are unknown', () => {
+  it('reports an untimed interval as zero months, never as an assumed window', () => {
     const a = iv(unknownEndpoint, unknownEndpoint);
     const b = iv(knownAt(2019, 1), knownAt(2021, 1));
     const r = overlapMonths(a, b, NOW);
+    expect(r.months).toBe(0);
     expect(r.confidence).toBeLessThan(0.4);
+  });
+
+  it('reports an untimed interval as zero months even against an ongoing counterpart', () => {
+    const a = iv(unknownEndpoint, unknownEndpoint);
+    const b = iv(knownAt(2015, 1), currentEnd);
+    expect(overlapMonths(a, b, NOW).months).toBe(0);
   });
 });
 
@@ -156,6 +163,33 @@ describe('gapMonths', () => {
     const yearOnly = iv(knownAt(2020), knownAt(2022, 1));
     const explicit = iv(knownAt(2020, 12), knownAt(2022, 1));
     expect(gapMonths(a, yearOnly, NOW)).toBe(gapMonths(a, explicit, NOW));
+  });
+
+  it('returns null when either side is untimed', () => {
+    const a = iv(unknownEndpoint, unknownEndpoint);
+    const b = iv(knownAt(2019, 1), knownAt(2021, 1));
+    expect(gapMonths(a, b, NOW)).toBeNull();
+    expect(gapMonths(b, a, NOW)).toBeNull();
+  });
+
+  it('does not invent a gap from an unknown start', () => {
+    // A's start is simply unrecorded; they plausibly overlapped with B.
+    const a = iv(unknownEndpoint, knownAt(2015, 1));
+    const b = iv(knownAt(2010, 1), knownAt(2020, 1));
+    expect(gapMonths(a, b, NOW)).toBe(0);
+  });
+
+  it('still measures a real gap when one side has an unknown start', () => {
+    const a = iv(unknownEndpoint, knownAt(2015, 1));
+    const b = iv(knownAt(2019, 1), knownAt(2021, 1));
+    expect(gapMonths(a, b, NOW)).toBe(48);
+  });
+
+  it('returns null when no direction is computable', () => {
+    const a = iv(knownAt(2018, 1), unknownEndpoint);
+    const b = iv(unknownEndpoint, knownAt(2016, 1));
+    // A's end unknown blocks one direction; B's start unknown blocks the other.
+    expect(gapMonths(a, b, NOW)).toBeNull();
   });
 });
 
