@@ -13,8 +13,14 @@ export interface IdentityKey {
  * Case-insensitive: `/IN/jane` is a real shape in hand-entered data.
  * `;` is excluded so legacy matrix parameters (`/in/jsmith;jsessionid=...`) do not
  * become part of the identity.
+ *
+ * `/mwlite/in/<slug>` is LinkedIn's own mobile-web form and carries the vanity slug
+ * verbatim, so it must reduce to the same identity as `/in/<slug>`; returning null
+ * for it would split one person into two separately ranked records. The legacy
+ * `/pub/<name>/1/2/3` and `/profile/view?id=` forms are deliberately *not* accepted:
+ * they do not carry a vanity slug, so any slug emitted for them would be fabricated.
  */
-const SLUG_PATH = /^\/in\/([^/;]+)/i;
+const SLUG_PATH = /^\/(?:mwlite\/)?in\/([^/;]+)/i;
 
 const LINKEDIN_HOST = 'linkedin.com';
 
@@ -39,13 +45,27 @@ const SCHEME_AT_START = /^[a-z][a-z0-9+.-]*:/i;
  * CR from anywhere in the string, so `.../in/jane<LF>https://evil.com` silently
  * collapses into one URL and yields the garbage slug `janehttps:`; and decoded,
  * because the parser leaves `%00` and `%7f` intact in `pathname`, so they survive
- * percent-decoding into the slug itself. `\p{Cs}` rejects a lone surrogate rather
- * than letting the parser substitute U+FFFD into somebody's identity.
+ * percent-decoding into the slug itself. `\p{Cs}` does its work on the raw check
+ * only — it rejects a lone surrogate rather than letting the parser substitute
+ * U+FFFD into somebody's identity. It is unreachable on the decoded slug, because
+ * `decodeURIComponent` throws on an encoded lone surrogate and lands in the
+ * malformed-escape branch below instead.
  *
- * Deliberately excluded: `\p{Cf}` format characters. ZWNJ (U+200C) appears in
- * legitimate Persian and Indic vanity slugs, and dropping those people is the very
- * failure this function exists to prevent. So an injected ZWSP splits one record in
- * two rather than merging two people into one — the safe direction of the two.
+ * Deliberately excluded, and please do not "fix" this: `\p{Cf}` format characters
+ * (ZWSP, ZWNJ, ZWJ, bidi controls) and `\p{Co}` private use. Two reasons, and the
+ * second is the load-bearing one:
+ *
+ *  1. ZWNJ (U+200C) appears in legitimate Persian and Indic vanity slugs, so
+ *     rejecting it drops real people, which is the failure this function exists to
+ *     prevent.
+ *  2. The tempting alternative — *stripping* these from the decoded slug rather than
+ *     rejecting them — inverts the safe direction. Stripping is a normalising
+ *     transform, so `/in/jane` and `/in/ja<ZWSP>ne` would both collapse to `jane`,
+ *     handing anyone who controls a single CRM row a deliberate collision with a
+ *     real profile. Excluding these classes yields splits, which are visible and
+ *     recoverable; stripping them yields merges, which fabricate a relationship
+ *     between two people and put an invented introduction path in front of a
+ *     salesperson.
  *
  * Leading and trailing whitespace is stripped before this runs, so an ordinary CSV
  * artifact such as a trailing CRLF is accepted rather than rejected.
@@ -141,10 +161,24 @@ function normalizeName(name: string): string {
 /**
  * Stable identity, ordered most to least reliable. Callers that only match at
  * the `nameorg:` tier must cross-link rather than merge — see matchTier.
+ *
+ * `linkedinSlug` must already be `canonicalSlug` output, not a raw URL. This
+ * function takes a slug, so canonicalising here would be a category error; instead
+ * it fails loudly on the one mistake that is otherwise silent. A raw URL left in
+ * that field yields the id `slug:https://www.linkedin.com/in/jane`, and `matchTier`
+ * then compares URLs at the slug tier, so two spellings of one profile become two
+ * separately ranked people. A throw at the boundary beats that split downstream.
  */
 export function personId(k: IdentityKey): string {
   if (k.linkedinId) return `li:${k.linkedinId}`;
-  if (k.linkedinSlug) return `slug:${k.linkedinSlug}`;
+  if (k.linkedinSlug) {
+    if (k.linkedinSlug.includes('/') || k.linkedinSlug.includes(':')) {
+      throw new Error(
+        `linkedinSlug must be canonicalSlug output, not a url: ${k.linkedinSlug}`,
+      );
+    }
+    return `slug:${k.linkedinSlug}`;
+  }
   const n = normalizeName(k.name);
   if (n && k.primaryOrgId) return `nameorg:${n}|${k.primaryOrgId}`;
   throw new Error('cannot derive a person id: no linkedin id, slug, or name+org');

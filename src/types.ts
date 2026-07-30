@@ -132,6 +132,12 @@ export interface Affiliation {
  * spec §7.3.
  */
 export interface Recommendation {
+  /**
+   * Canonical slug of the counterparty, i.e. `canonicalSlug` output and nothing
+   * else. Assigning a raw profile URL here silently splits one person into two
+   * records at the slug match tier — see `personId` in `src/identity.ts`, which
+   * throws rather than let that through.
+   */
   counterpartySlug: string;
   direction: 'written' | 'received';
   /** The shared employer at the time, when the recommendation states one. */
@@ -143,7 +149,14 @@ export interface Recommendation {
 export interface Person {
   id: string;
   linkedinId: string | null;
+  /**
+   * Canonical slug: `canonicalSlug` output, the only sanctioned producer. Never a
+   * raw URL — that is what `linkedinUrlRaw` below is for. This field is a match key,
+   * so a raw URL here compares URL spellings at the slug tier and splits one person
+   * into two separately ranked records; `personId` throws on it deliberately.
+   */
   linkedinSlug: string | null;
+  /** The URL exactly as the source gave it, for provenance only. Never a match key. */
   linkedinUrlRaw: string | null;
   name: string;
   side: Side;

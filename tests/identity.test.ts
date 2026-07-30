@@ -161,8 +161,28 @@ describe('canonicalSlug', () => {
     expect(canonicalSlug('www.linkedin.com/in/jane?next=https://evil.com/x')).toBe('jane');
   });
 
+  it('accepts the mobile-web /mwlite/in/ form', () => {
+    // LinkedIn's own mobile URL, routinely pasted into a CRM. It carries the vanity
+    // slug verbatim, so it must dedup against the /in/ form; nulling it out splits
+    // one person into two separately ranked records.
+    expect(canonicalSlug('https://www.linkedin.com/mwlite/in/jane-doe-8a1')).toBe('jane-doe-8a1');
+    expect(canonicalSlug('https://www.linkedin.com/mwlite/in/jane-doe-8a1'))
+      .toBe(canonicalSlug('https://www.linkedin.com/in/jane-doe-8a1'));
+    expect(canonicalSlug('linkedin.com/mwlite/in/jane')).toBe('jane');
+    expect(canonicalSlug('https://linkedin.com/MWLITE/IN/Jane')).toBe('jane');
+  });
+
+  it('returns null for the legacy forms that carry no vanity slug', () => {
+    // /pub/ and /profile/view do not hold a slug at all, so emitting one would be
+    // fabricating an identity rather than recovering one.
+    expect(canonicalSlug('https://www.linkedin.com/pub/jane-doe/1/2/3')).toBeNull();
+    expect(canonicalSlug('https://www.linkedin.com/profile/view?id=12345')).toBeNull();
+    expect(canonicalSlug('https://www.linkedin.com/mwlite/profile/view?id=12345')).toBeNull();
+  });
+
   it('returns null for a company url', () => {
     expect(canonicalSlug('https://www.linkedin.com/company/acme')).toBeNull();
+    expect(canonicalSlug('https://www.linkedin.com/mwlite/company/acme')).toBeNull();
   });
 
   it('returns null for null, empty, and non-linkedin input', () => {
@@ -197,7 +217,7 @@ describe('canonicalSlug invariants over generated input', () => {
     'evil.com',
     'linkedin.com.',
   ];
-  const prefixes = ['/in/', '/IN/', '/company/', '/linkedin.com/in/'];
+  const prefixes = ['/in/', '/IN/', '/mwlite/in/', '/company/', '/linkedin.com/in/'];
   const slugs = ['jane-doe-8a1', 'Jane%2FDoe', 'jos%C3%A9-garcia'];
   const junk = [
     '\u0020', // space
@@ -285,7 +305,14 @@ describe('canonicalSlug invariants over generated input', () => {
   it('only ever returns a slug whose real authority is linkedin.com', () => {
     // The invariant that catches a host check done by substring: if a slug comes
     // back, the parsed authority must genuinely be linkedin.com or a subdomain of
-    // it with a non-empty leftmost label, over a web protocol, from an /in/ path.
+    // it, over a web protocol, from a profile path.
+    //
+    // Every label must be non-empty, not merely the leftmost one. A leftmost-only
+    // oracle rates `www..linkedin.com` and `uk..linkedin.com` legitimate, so a
+    // regression that admitted interior-empty-label hosts would satisfy all five
+    // invariants and be caught only by a case test. Deliberately reimplemented here
+    // rather than importing isLinkedInHost: an oracle that calls the implementation
+    // cannot detect the implementation being wrong.
     const violations: string[] = [];
     for (const [input, slug] of accepted) {
       const parsed = authorityOf(input);
@@ -294,16 +321,17 @@ describe('canonicalSlug invariants over generated input', () => {
         continue;
       }
       const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-      const leftmost = host.split('.')[0] ?? '';
+      const labels = host.split('.');
       const isLinkedIn =
-        host === 'linkedin.com' || (host.endsWith('.linkedin.com') && leftmost !== '');
+        (host === 'linkedin.com' || host.endsWith('.linkedin.com')) &&
+        labels.every((label) => label !== '');
       if (!isLinkedIn) {
         violations.push(`${JSON.stringify(input)} -> ${slug} (authority ${host})`);
       }
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
         violations.push(`${JSON.stringify(input)} -> ${slug} (protocol ${parsed.protocol})`);
       }
-      if (!/^\/in\//i.test(parsed.pathname)) {
+      if (!/^\/(?:mwlite\/)?in\//i.test(parsed.pathname)) {
         violations.push(`${JSON.stringify(input)} -> ${slug} (path ${parsed.pathname})`);
       }
     }
@@ -342,7 +370,7 @@ describe('canonicalSlug invariants over generated input', () => {
     // spelling, surrounded by anything trim removes, must still resolve.
     const goodSchemes = ['https://', 'http://', '//', ''];
     const goodHosts = ['linkedin.com', 'www.linkedin.com', 'in.linkedin.com', 'linkedin.com.'];
-    const goodPrefixes = ['/in/', '/IN/'];
+    const goodPrefixes = ['/in/', '/IN/', '/mwlite/in/', '/mwlite/IN/'];
     const goodSlugs: Array<[string, string]> = [
       ['jane-doe-8a1', 'jane-doe-8a1'],
       ['jos%C3%A9-garcia', 'josé-garcia'],
@@ -418,6 +446,25 @@ describe('personId', () => {
 
   it('throws when there is nothing identifying at all', () => {
     expect(() => personId({ linkedinId: null, linkedinSlug: null, name: '', primaryOrgId: null })).toThrow();
+  });
+
+  it('throws when handed a raw url in the slug field', () => {
+    // Silent alternative: the id becomes `slug:https://www.linkedin.com/in/jane`,
+    // matchTier compares url spellings at the slug tier, and one person turns into
+    // two separately ranked records. A loud throw at the boundary beats that.
+    const raw = (linkedinSlug: string): IdentityKey => ({
+      linkedinId: null,
+      linkedinSlug,
+      name: 'Jane Doe',
+      primaryOrgId: 'company:x',
+    });
+    expect(() => personId(raw('https://www.linkedin.com/in/jane'))).toThrow(/canonicalSlug/);
+    expect(() => personId(raw('linkedin.com/in/jane'))).toThrow(/canonicalSlug/);
+    expect(() => personId(raw('mailto:jane@example.com'))).toThrow(/canonicalSlug/);
+    // A canonical slug, including one that kept a malformed escape, is still fine.
+    expect(personId(raw('jane-doe-8a1'))).toBe('slug:jane-doe-8a1');
+    expect(personId(raw('jane-%zz-doe'))).toBe('slug:jane-%zz-doe');
+    expect(personId(raw('josé-garcia'))).toBe('slug:josé-garcia');
   });
 });
 
