@@ -10,7 +10,7 @@ export interface IdentityKey {
 /**
  * Slug path within a LinkedIn profile URL, applied to a parsed pathname only.
  *
- * Case-insensitive: `/IN/jane` is a real shape that appears in hand-entered data.
+ * Case-insensitive: `/IN/jane` is a real shape in hand-entered data.
  * `;` is excluded so legacy matrix parameters (`/in/jsmith;jsessionid=...`) do not
  * become part of the identity.
  */
@@ -18,41 +18,92 @@ const SLUG_PATH = /^\/in\/([^/;]+)/i;
 
 const LINKEDIN_HOST = 'linkedin.com';
 
-/** Only real web URLs name a LinkedIn profile. ftp:, file:, ws: do not. */
+/** Only real web URLs name a LinkedIn profile. ftp:, file:, ws:, javascript: do not. */
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
 
 /**
- * The WHATWG URL parser silently strips tab, newline and carriage return from
- * anywhere in the input, so `…/in/jane\nhttps://evil.com` collapses into one URL
- * with pathname `/in/janehttps://evil.com` and yields the garbage slug
- * `janehttps:`. Reject such input outright rather than canonicalising nonsense
- * into a person's identity.
+ * A scheme, anchored at the start. Testing `raw.includes('://')` instead matches a
+ * `://` anywhere — including inside a query parameter echoing another URL — which
+ * suppresses the https prefix on a schemeless input and makes it unparseable.
  */
-const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+const SCHEME_AT_START = /^[a-z][a-z0-9+.-]*:/i;
 
 /**
- * Reduce any LinkedIn profile URL shape to its `/in/<slug>` component,
- * lowercased. Returns null for company URLs, non-LinkedIn hosts, and empty
- * input. The slug is user-editable, so it is a secondary key only.
+ * Whitespace, a control character, or a lone surrogate: junk that a valid URL never
+ * contains, in either the raw input or a decoded slug.
+ *
+ * One class serves both checks so the two can never drift apart — enumerating
+ * separators by hand has already failed twice here. `\s` covers every Unicode space,
+ * both line separators, NBSP and the BOM. `\p{Cc}` adds the C0 and C1 controls that
+ * `\s` omits, which matters in both positions: raw, because WHATWG strips tab, LF and
+ * CR from anywhere in the string, so `.../in/jane<LF>https://evil.com` silently
+ * collapses into one URL and yields the garbage slug `janehttps:`; and decoded,
+ * because the parser leaves `%00` and `%7f` intact in `pathname`, so they survive
+ * percent-decoding into the slug itself. `\p{Cs}` rejects a lone surrogate rather
+ * than letting the parser substitute U+FFFD into somebody's identity.
+ *
+ * Deliberately excluded: `\p{Cf}` format characters. ZWNJ (U+200C) appears in
+ * legitimate Persian and Indic vanity slugs, and dropping those people is the very
+ * failure this function exists to prevent. So an injected ZWSP splits one record in
+ * two rather than merging two people into one — the safe direction of the two.
+ *
+ * Leading and trailing whitespace is stripped before this runs, so an ordinary CSV
+ * artifact such as a trailing CRLF is accepted rather than rejected.
+ */
+const URL_JUNK = /[\s\p{Cc}\p{Cs}]/u;
+
+/**
+ * True for linkedin.com itself, or a subdomain of it whose every label is non-empty.
+ *
+ * A bare `endsWith('.linkedin.com')` also accepts `.linkedin.com`, `..linkedin.com`
+ * and `www..linkedin.com`; a length test rejects the first but still admits the other
+ * two, whose empty labels are not DNS names at all.
+ */
+function isLinkedInHost(host: string): boolean {
+  if (host === LINKEDIN_HOST) return true;
+  if (!host.endsWith(`.${LINKEDIN_HOST}`)) return false;
+  const prefix = host.slice(0, host.length - LINKEDIN_HOST.length - 1);
+  return prefix.length > 0 && !prefix.split('.').includes('');
+}
+
+/**
+ * Reduce any LinkedIn profile URL to its `/in/<slug>` identity, or null.
+ *
+ * The complete rule, in order. Each clause exists because omitting it produced a
+ * real defect: successive attempts at this function fixed the case they were shown
+ * and broke another, so the ordering below is the specification, not an
+ * implementation detail.
+ *
+ *  1. non-string or falsy input                     -> null
+ *  2. trim first, so ordinary surrounding whitespace
+ *     and CSV line endings are harmless
+ *  3. empty after trimming                          -> null
+ *  4. whitespace, control character or lone surrogate
+ *     anywhere in what remains                      -> null
+ *  5. scheme: leading `//` -> `https:`; scheme at
+ *     start -> as given; otherwise -> `https://`
+ *  6. unparseable                                   -> null
+ *  7. protocol not http/https                       -> null
+ *  8. host, lowercased, one trailing dot stripped:
+ *     must be linkedin.com, or a subdomain of it
+ *     with every label non-empty                    -> else null
+ *  9. pathname must match /in/<slug>, case-insensitively
+ * 10. percent-decode keeping the raw value on a
+ *     malformed escape; lowercase; trim; reject a
+ *     slug that is empty or holds a `/` or any of
+ *     the junk in clause 4
  */
 export function canonicalSlug(url: string | null | undefined): string | null {
-  if (!url) return null;
-
-  // Fail closed on control characters before parsing — see CONTROL_CHARS.
-  if (CONTROL_CHARS.test(url)) return null;
+  if (!url || typeof url !== 'string') return null;
 
   const raw = url.trim();
   if (raw === '') return null;
 
-  // Parse the host rather than pattern-matching a substring. A regex that looks
-  // for "linkedin.com/in/<slug>" anywhere in the string also accepts
-  // "example.com/linkedin.com/in/jane" and
-  // "example.com/track?redirect=https://linkedin.com/in/jane", which would let an
-  // attacker-controlled or merely malformed URL become a person's canonical
-  // identity and merge two unrelated records.
+  if (URL_JUNK.test(raw)) return null;
+
   const withScheme = raw.startsWith('//')
     ? `https:${raw}`
-    : raw.includes('://')
+    : SCHEME_AT_START.test(raw)
       ? raw
       : `https://${raw}`;
 
@@ -67,10 +118,7 @@ export function canonicalSlug(url: string | null | undefined): string | null {
 
   // A root-qualified FQDN ("linkedin.com.") is DNS-equivalent to the bare host.
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-
-  // Exact host, or a locale subdomain such as in./uk./www. Anything else — a
-  // lookalike like mylinkedin.com, or linkedin.com.evil.com — is rejected.
-  if (host !== LINKEDIN_HOST && !host.endsWith(`.${LINKEDIN_HOST}`)) return null;
+  if (!isLinkedInHost(host)) return null;
 
   const m = SLUG_PATH.exec(parsed.pathname);
   if (!m?.[1]) return null;
@@ -82,7 +130,8 @@ export function canonicalSlug(url: string | null | undefined): string | null {
     // Malformed escape: keep the raw slug rather than dropping the person.
   }
   slug = slug.toLowerCase().trim();
-  return slug.length > 0 ? slug : null;
+  if (slug === '' || slug.includes('/') || URL_JUNK.test(slug)) return null;
+  return slug;
 }
 
 function normalizeName(name: string): string {

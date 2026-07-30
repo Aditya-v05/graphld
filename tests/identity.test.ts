@@ -63,6 +63,12 @@ describe('canonicalSlug', () => {
       .toBeNull();
   });
 
+  it('rejects a real host smuggled into userinfo', () => {
+    // The authority here is evil.com; linkedin.com is only the username.
+    expect(canonicalSlug('https://linkedin.com@evil.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com%2Fin%2Fjane@evil.com/')).toBeNull();
+  });
+
   it('accepts a userinfo prefix on the real host', () => {
     expect(canonicalSlug('https://user@linkedin.com/in/jane')).toBe('jane');
   });
@@ -79,19 +85,80 @@ describe('canonicalSlug', () => {
   });
 
   it('fails closed on embedded control characters', () => {
+    // The URL parser strips these anywhere in the input, concatenating what
+    // follows into the path and yielding a garbage slug.
     expect(canonicalSlug('https://linkedin.com/in/jane\nhttps://evil.com')).toBeNull();
     expect(canonicalSlug('https://linkedin.com/in/ja\tne')).toBeNull();
     expect(canonicalSlug('https://linkedin.com/in/ja\rne')).toBeNull();
+  });
+
+  it('fails closed on the unicode line separators', () => {
+    // These survive URL parsing rather than being stripped, and the slug capture
+    // then swallows them, producing `jane<sep>https:` from the payload below.
+    expect(canonicalSlug('https://linkedin.com/in/jane\u2028https://evil.com')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com/in/jane\u2029https://evil.com')).toBeNull();
+  });
+
+  it('fails closed on interior nbsp and bom', () => {
+    expect(canonicalSlug('https://linkedin.com/in/ja\u00a0ne')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com/in/ja\ufeffne')).toBeNull();
+  });
+
+  it('accepts surrounding whitespace, a trailing crlf, and a leading bom', () => {
+    // A CSV cell carries these routinely. Rejecting them drops a real person.
+    expect(canonicalSlug('https://linkedin.com/in/jane\r\n')).toBe('jane');
+    expect(canonicalSlug('  https://linkedin.com/in/jane  ')).toBe('jane');
+    expect(canonicalSlug('\ufeffhttps://linkedin.com/in/jane')).toBe('jane');
+    expect(canonicalSlug('\thttps://linkedin.com/in/jane\n')).toBe('jane');
+  });
+
+  it('rejects a percent-encoded control character in the slug', () => {
+    // The parser leaves these intact in pathname, so they reach the slug through
+    // percent-decoding even though the raw input held no literal control byte.
+    expect(canonicalSlug('https://linkedin.com/in/ja%00ne')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com/in/ja%01ne')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com/in/ja%7Fne')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com/in/ja%09ne')).toBeNull();
+  });
+
+  it('never yields a slug containing a path separator', () => {
+    expect(canonicalSlug('https://linkedin.com/in/ja%2Fne')).toBeNull();
+    expect(canonicalSlug('https://linkedin.com/in/%2E%2E%2Fcompany')).toBeNull();
+  });
+
+  it('keeps the raw slug when a percent escape is malformed', () => {
+    // Dropping the person is worse than keeping an imperfect key.
+    expect(canonicalSlug('https://www.linkedin.com/in/jane-%zz-doe')).toBe('jane-%zz-doe');
   });
 
   it('rejects non-web schemes even on the real host', () => {
     expect(canonicalSlug('ftp://linkedin.com/in/jane')).toBeNull();
     expect(canonicalSlug('file://linkedin.com/in/jane')).toBeNull();
     expect(canonicalSlug('ws://linkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('javascript:alert(1)//linkedin.com/in/jane')).toBeNull();
   });
 
   it('accepts a root-qualified host', () => {
     expect(canonicalSlug('https://linkedin.com./in/jane')).toBe('jane');
+  });
+
+  it('accepts a port on the real host', () => {
+    expect(canonicalSlug('https://linkedin.com:8080/in/jane')).toBe('jane');
+  });
+
+  it('rejects a host with an empty label', () => {
+    // None of these is a DNS name. A length test rejects only the first.
+    expect(canonicalSlug('.linkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://.linkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://..linkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://www..linkedin.com/in/jane')).toBeNull();
+  });
+
+  it('treats a :// inside a query as data, not as a scheme', () => {
+    // Deciding "already has a scheme" by searching for `://` anywhere leaves this
+    // schemeless input unprefixed and therefore unparseable.
+    expect(canonicalSlug('linkedin.com/in/jane?url=http://evil.com')).toBe('jane');
+    expect(canonicalSlug('www.linkedin.com/in/jane?next=https://evil.com/x')).toBe('jane');
   });
 
   it('returns null for a company url', () => {
@@ -102,6 +169,228 @@ describe('canonicalSlug', () => {
     expect(canonicalSlug(null)).toBeNull();
     expect(canonicalSlug('')).toBeNull();
     expect(canonicalSlug('https://example.com/in/jane')).toBeNull();
+  });
+
+  it('returns null rather than throwing for a non-string value', () => {
+    // Provider payloads are JSON; a numeric or object field must not crash the run.
+    expect(canonicalSlug(42 as unknown as string)).toBeNull();
+    expect(canonicalSlug({} as unknown as string)).toBeNull();
+  });
+});
+
+/**
+ * Case tests encode the failures somebody already imagined. Three successive fix
+ * rounds of them missed three defects, each introduced by the fix before it. These
+ * generate the cross product of URL fragments instead and assert properties that
+ * must hold for every input in it, not for a list.
+ */
+describe('canonicalSlug invariants over generated input', () => {
+  const schemes = ['https://', 'http://', 'ftp://', '//', '', 'javascript:'];
+  const hosts = [
+    'linkedin.com',
+    'www.linkedin.com',
+    '.linkedin.com',
+    '..linkedin.com', // empty labels: a length test admits this one
+    'www..linkedin.com',
+    'mylinkedin.com',
+    'linkedin.com.evil.com',
+    'evil.com',
+    'linkedin.com.',
+  ];
+  const prefixes = ['/in/', '/IN/', '/company/', '/linkedin.com/in/'];
+  const slugs = ['jane-doe-8a1', 'Jane%2FDoe', 'jos%C3%A9-garcia'];
+  const junk = [
+    '\u0020', // space
+    '\u0009', // tab
+    '\u000a', // LF
+    '\u000d', // CR
+    '\u2028', // line separator
+    '\u2029', // paragraph separator
+    '\u00a0', // nbsp
+    '\ufeff', // bom
+    '\u200b', // zero width space
+    '%2F',
+    '%zz', // malformed escape
+    ';jsessionid=x',
+    // Percent-encoded junk: the parser keeps these intact in pathname, so they
+    // reach the slug through decoding even when the raw input looks clean.
+    '%00',
+    '%09',
+    '%7F',
+    '%2e%2e',
+  ];
+
+  const inputs: string[] = [];
+  for (const scheme of schemes) {
+    for (const host of hosts) {
+      for (const prefix of prefixes) {
+        for (const slug of slugs) {
+          const base = `${scheme}${host}${prefix}${slug}`;
+          inputs.push(base);
+          const mid = Math.floor(base.length / 2);
+          for (const j of junk) {
+            inputs.push(`${j}${base}`); // leading
+            inputs.push(`${base}${j}`); // trailing
+            inputs.push(`${base.slice(0, mid)}${j}${base.slice(mid)}`); // interior
+            inputs.push(`${base.slice(0, -2)}${j}${base.slice(-2)}`); // inside the slug
+          }
+        }
+      }
+    }
+  }
+
+  // Compute once; every invariant below reads the same pass.
+  const results = new Map<string, string | null>();
+  const threw: string[] = [];
+  for (const input of inputs) {
+    try {
+      results.set(input, canonicalSlug(input));
+    } catch {
+      threw.push(input);
+    }
+  }
+  const accepted = [...results].filter((e): e is [string, string] => e[1] !== null);
+
+  /**
+   * The authority a browser would contact, re-derived from the specification rather
+   * than read out of the implementation, so a regression back to substring matching
+   * cannot satisfy the authority invariant vacuously.
+   */
+  function authorityOf(input: string): URL | null {
+    const raw = input.trim();
+    if (raw === '') return null;
+    const withScheme = raw.startsWith('//')
+      ? `https:${raw}`
+      : /^[a-z][a-z0-9+.-]*:/i.test(raw)
+        ? raw
+        : `https://${raw}`;
+    try {
+      return new URL(withScheme);
+    } catch {
+      return null;
+    }
+  }
+
+  it('generates a large, non-degenerate corpus', () => {
+    // A corpus that is rejected wholesale would satisfy every invariant below
+    // without testing anything.
+    expect(inputs.length).toBeGreaterThan(20000);
+    expect(accepted.length).toBeGreaterThan(200);
+  });
+
+  it('never throws', () => {
+    expect(threw.map((s) => JSON.stringify(s))).toEqual([]);
+  });
+
+  it('only ever returns a slug whose real authority is linkedin.com', () => {
+    // The invariant that catches a host check done by substring: if a slug comes
+    // back, the parsed authority must genuinely be linkedin.com or a subdomain of
+    // it with a non-empty leftmost label, over a web protocol, from an /in/ path.
+    const violations: string[] = [];
+    for (const [input, slug] of accepted) {
+      const parsed = authorityOf(input);
+      if (parsed === null) {
+        violations.push(`${JSON.stringify(input)} -> ${slug} (unparseable authority)`);
+        continue;
+      }
+      const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+      const leftmost = host.split('.')[0] ?? '';
+      const isLinkedIn =
+        host === 'linkedin.com' || (host.endsWith('.linkedin.com') && leftmost !== '');
+      if (!isLinkedIn) {
+        violations.push(`${JSON.stringify(input)} -> ${slug} (authority ${host})`);
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        violations.push(`${JSON.stringify(input)} -> ${slug} (protocol ${parsed.protocol})`);
+      }
+      if (!/^\/in\//i.test(parsed.pathname)) {
+        violations.push(`${JSON.stringify(input)} -> ${slug} (path ${parsed.pathname})`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('never returns a slug containing a separator, whitespace, or a control character', () => {
+    // Spelled out with explicit ranges rather than reusing the implementation's
+    // character class, so a widened class in src cannot widen this check with it.
+    const bad = /[/\s\u0000-\u001f\u007f-\u009f]/;
+    const violations: string[] = [];
+    for (const [input, slug] of accepted) {
+      if (bad.test(slug)) violations.push(`${JSON.stringify(input)} -> ${JSON.stringify(slug)}`);
+      if (slug === '') violations.push(`${JSON.stringify(input)} -> empty string`);
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('is deterministic', () => {
+    // Re-run in reverse order: a stateful regex (a stray /g flag) would show up as
+    // a different answer for the same input on the second pass.
+    const violations: string[] = [];
+    for (const input of [...inputs].reverse()) {
+      if (canonicalSlug(input) !== results.get(input)) {
+        violations.push(JSON.stringify(input));
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('never withholds a slug from a real profile url wrapped in trimmable whitespace', () => {
+    // The four invariants above are all "no false accept"; none of them can catch a
+    // slug wrongly withheld, which is how round 3 regressed (its control-character
+    // reject ran before trim, so an ordinary CSV trailing CRLF returned null and
+    // split one person into two records). This is the other direction: every real
+    // spelling, surrounded by anything trim removes, must still resolve.
+    const goodSchemes = ['https://', 'http://', '//', ''];
+    const goodHosts = ['linkedin.com', 'www.linkedin.com', 'in.linkedin.com', 'linkedin.com.'];
+    const goodPrefixes = ['/in/', '/IN/'];
+    const goodSlugs: Array<[string, string]> = [
+      ['jane-doe-8a1', 'jane-doe-8a1'],
+      ['jos%C3%A9-garcia', 'josé-garcia'],
+    ];
+    const trimmable = [
+      '\u0020', '\u0009', '\u000a', '\u000d', '\u000d\u000a',
+      '\u00a0', '\ufeff', '\u2028', '\u2029', '\u3000',
+    ];
+    const violations: string[] = [];
+    let checked = 0;
+    for (const scheme of goodSchemes) {
+      for (const host of goodHosts) {
+        for (const prefix of goodPrefixes) {
+          for (const [slug, expected] of goodSlugs) {
+            const base = `${scheme}${host}${prefix}${slug}`;
+            const wrapped = [base];
+            for (const w of trimmable) wrapped.push(`${w}${base}`, `${base}${w}`, `${w}${base}${w}`);
+            for (const input of wrapped) {
+              checked += 1;
+              const got = canonicalSlug(input);
+              if (got !== expected) {
+                violations.push(`${JSON.stringify(input)} -> ${JSON.stringify(got)}, want ${expected}`);
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(1000);
+    expect(violations).toEqual([]);
+  });
+
+  it('agrees across the equivalent spellings of one profile', () => {
+    // The dedup guarantee the graph depends on: every real spelling of one profile
+    // reduces to one key, so the union of two sources collapses to one person.
+    const forms = [
+      'linkedin.com/in/jane-doe-8a1',
+      'www.linkedin.com/in/jane-doe-8a1',
+      '//linkedin.com/in/jane-doe-8a1',
+      'http://linkedin.com/in/jane-doe-8a1',
+      'https://linkedin.com/in/jane-doe-8a1',
+      'https://www.linkedin.com/in/jane-doe-8a1/',
+      'https://uk.linkedin.com/IN/Jane-Doe-8A1',
+      'https://linkedin.com./in/jane-doe-8a1?trk=x#exp',
+      '  https://www.linkedin.com/in/jane-doe-8a1\r\n',
+      'https://www.linkedin.com/in/jane-doe-8a1;jsessionid=ABC',
+    ];
+    expect(new Set(forms.map((f) => canonicalSlug(f)))).toEqual(new Set(['jane-doe-8a1']));
   });
 });
 
