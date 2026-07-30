@@ -2315,18 +2315,42 @@ const CHALLENGE_MARKERS = [
   'attention required',
 ];
 
+function parsesAsJson(body: string): boolean {
+  try {
+    JSON.parse(body);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function classifyResponse(opts: {
   status: number;
   contentType: string | null;
   body: string;
 }): 'ok' | 'auth' | 'transport' {
-  const lower = opts.body.slice(0, 2000).toLowerCase();
-
-  if (CHALLENGE_MARKERS.some((m) => lower.includes(m))) return 'auth';
   if (opts.status === 401 || opts.status === 403) return 'auth';
-  // HTML where JSON was expected means a login redirect or an interstitial.
+
+  // A redirect from a session-authenticated JSON endpoint is a login redirect,
+  // whatever the body looks like. Classifying it as transport would retry an
+  // expired session as though it were a transient network blip, exhausting
+  // retries and surfacing a generic ProviderError instead of the diagnosable
+  // AuthExpiredError that tells the operator to refresh credentials.
+  if (opts.status >= 300 && opts.status < 400) return 'auth';
+
+  // HTML where JSON was expected means a login page or an interstitial.
   if (HTML_START.test(opts.body)) return 'auth';
   if ((opts.contentType ?? '').includes('text/html')) return 'auth';
+
+  // Challenge markers are only meaningful in a body that is NOT valid JSON. A
+  // Cloudflare interstitial is never valid JSON, but a person's bio legitimately
+  // might contain "just a moment" — and scanning a parseable JSON body for those
+  // phrases aborts a healthy run and sends the operator chasing a credential
+  // refresh that fixes nothing.
+  if (!parsesAsJson(opts.body)) {
+    const lower = opts.body.slice(0, 2000).toLowerCase();
+    if (CHALLENGE_MARKERS.some((m) => lower.includes(m))) return 'auth';
+  }
 
   if (opts.status === 429 || opts.status >= 500) return 'transport';
   if (opts.status < 200 || opts.status >= 300) return 'transport';
@@ -2340,9 +2364,13 @@ export function classifyResponse(opts: {
  */
 export function assertNotEmpty(count: number, ctx: string): void {
   if (count > 0) return;
+  // This primitive cannot tell an expired session from a filter that genuinely
+  // matches nobody, so it must not claim to. Name both possibilities and the
+  // command that discriminates between them.
   throw new AuthExpiredError(
-    `Expected results for ${ctx} but received zero. ` +
-      `An empty response is never treated as data — this is most likely an expired session.`,
+    `Expected results for ${ctx} but received zero. An empty response is never ` +
+      `treated as data. Either the session has expired, or this query genuinely ` +
+      `matches nobody — run \`graphld auth:check\` to tell which.`,
   );
 }
 ```
@@ -2437,16 +2465,52 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-/** Stable JSON: object keys sorted recursively so key order cannot change the hash. */
+/**
+ * Stable JSON: object keys sorted recursively so key order cannot change the hash.
+ *
+ * Two silent-collision hazards are rejected loudly rather than hashed. A `Date`
+ * has no own enumerable properties, so `Object.entries` returns `[]` and every
+ * date would serialise to `{}` — two different date filters would share one cache
+ * entry and the second query would silently receive the first one's response.
+ * `NaN` and `±Infinity` all stringify to `null` for the same reason. A crash here
+ * is recoverable; a wrong cache hit delivered as correct data is not.
+ */
 function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (value === null) return 'null';
+
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new TypeError(
+      `cache key payload contains a non-finite number (${String(value)}); ` +
+        `NaN and Infinity all serialise to null and would collide silently`,
+    );
+  }
+
+  if (typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+
+  if (value instanceof Date) return `"Date:${value.toISOString()}"`;
+
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+
+  // Only plain objects are safe to walk with Object.entries. Anything else — Map,
+  // Set, RegExp, a class instance — hides its state in internal slots and would
+  // serialise to `{}`, collapsing distinct payloads onto one key.
+  const proto = Object.getPrototypeOf(value) as unknown;
+  if (proto !== Object.prototype && proto !== null) {
+    throw new TypeError(
+      `cache key payload contains a non-plain object (${value.constructor?.name ?? 'unknown'}); ` +
+        `its state is not enumerable and distinct values would collide silently`,
+    );
+  }
+
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`);
   return `{${entries.join(',')}}`;
 }
+
+/** Keys become filenames, so the charset is constrained. cacheKey output conforms. */
+const SAFE_KEY = /^[A-Za-z0-9._-]+$/;
 
 export function cacheKey(namespace: string, payload: unknown): string {
   const hash = createHash('sha1').update(stableStringify(payload)).digest('hex');
@@ -2459,11 +2523,30 @@ export function cacheKey(namespace: string, payload: unknown): string {
  * pure side can replay everything with no credentials.
  */
 export class DiskCache {
+  private static writeCounter = 0;
+
+  /** Monotonic within a process; combined with the pid to make temp names unique. */
+  private static nextWriteId(): number {
+    DiskCache.writeCounter += 1;
+    return DiskCache.writeCounter;
+  }
+
   constructor(private readonly root: string) {
     mkdirSync(root, { recursive: true });
   }
 
+  /**
+   * Cache keys are filesystem paths, so an unvalidated key escapes the cache root:
+   * `set('../escaped', …)` writes a sibling of the root. `cacheKey()` output can
+   * never do this, but the public signature accepts a bare string, so the
+   * constraint is enforced here rather than assumed of every caller.
+   */
   private path(key: string): string {
+    if (!SAFE_KEY.test(key)) {
+      throw new Error(
+        `unsafe cache key '${key}': expected only letters, digits, '.', '_' and '-'`,
+      );
+    }
     return join(this.root, `${key}.json`);
   }
 
@@ -2484,7 +2567,11 @@ export class DiskCache {
 
   set(key: string, value: unknown): void {
     const p = this.path(key);
-    const tmp = `${p}.tmp`;
+    // The temp name must be unique per writer. With a shared `${p}.tmp`, two
+    // processes caching the same key race: the first rename succeeds and the
+    // second throws ENOENT because its temp file was moved out from under it,
+    // crashing the caller with a raw fs error that maps to no error type here.
+    const tmp = `${p}.${process.pid}.${DiskCache.nextWriteId()}.tmp`;
     writeFileSync(tmp, JSON.stringify(value), 'utf8');
     renameSync(tmp, p); // atomic, so an interrupted write cannot leave a partial entry
   }
