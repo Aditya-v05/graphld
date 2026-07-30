@@ -5857,392 +5857,361 @@ git commit -m "feat: dedup merging on strong identity, cross-linking on weak"
 ```
 
 ---
+## Task 15: Unified entity-overlap matching
 
-## Task 15: Coworker and education matching
+One matcher for every entity kind, replacing the separate coworker and education
+matchers. A company, a degree programme, a YC batch and a shared patent all resolve to
+the same question: do these two people have an affiliation to the same entity, and how
+were those affiliations positioned in time?
 
-Pure. Deliberately permissive — filtering is scoring's job, and killing edges here would remove the ability to tune them back in.
+Two properties make this the load-bearing change:
+
+**Overlap is not required.** A left a 30-person startup in 2019; X joined in 2020. They
+never met — but alumni of tiny entities know *of* each other, and the introduction still
+lands. So a non-overlapping pair emits a candidate carrying `gapMonths`, and scoring
+applies a size-gated penalty. This subsumes "both alumni of the same tiny company, any
+era" into the same code path; there is no separate alumni matcher.
+
+**Filtering is scoring's job.** The matcher is deliberately permissive. A weak candidate
+is scored low and removed by the display floor, which keeps every factor tunable. Killing
+candidates here would make them untunable.
 
 **Files:**
-- Create: `src/match/coworker.ts`, `src/match/education.ts`
-- Test: `tests/match/coworker.test.ts`, `tests/match/education.test.ts`
+- Create: `src/match/entity.ts`
+- Test: `tests/match/entity.test.ts`
 
 **Interfaces:**
-- Consumes: `Person`, `Stint`, `Education`, `Overlap`, `YearMonth`; `overlapMonths`, `endedYearsAgo`, `startYear` from `src/interval.ts`
+- Consumes: `Person`, `Affiliation`, `Overlap`, `YearMonth`, `EntityKind` from
+  `src/types.ts`; `overlapMonths`, `gapMonths`, `endedYearsAgo`, `startYear` from
+  `src/interval.ts`
 - Produces:
-  - `interface CoworkerCandidate { fromPersonId; toPersonId; orgId; orgName; fromStint: Stint; toStint: Stint; overlap: Overlap; endedYearsAgo: number | null }`
-  - `findCoworkerCandidates(from: Person, to: Person, now: YearMonth): CoworkerCandidate[]`
-  - `interface EducationCandidate { fromPersonId; toPersonId; schoolId; schoolName; fromEdu: Education; toEdu: Education; yearsOverlapping: boolean; sameProgram: boolean; yearGap: number | null }`
-  - `findEducationCandidates(from: Person, to: Person, now: YearMonth): EducationCandidate[]`
-  - `programsMatch(a: string | null, b: string | null): boolean`
+  - `interface EntityCandidate { fromPersonId: string; toPersonId: string; entityId: string; entityKind: EntityKind; entityName: string; from: Affiliation; to: Affiliation; overlap: Overlap; gapMonths: number | null; endedYearsAgo: number | null; sizeEst: number | null }`
+  - `findEntityCandidates(from: Person, to: Person, now: YearMonth): EntityCandidate[]`
+  - `sharedSizeEst(a: Affiliation, b: Affiliation): number | null`
 
-- [ ] **Step 1: Write the failing tests for coworker matching**
+- [ ] **Step 1: Write the failing tests**
 
-`tests/match/coworker.test.ts`:
+`tests/match/entity.test.ts`:
 
 ```ts
 import { describe, it, expect } from 'vitest';
-import { findCoworkerCandidates } from '../../src/match/coworker.js';
-import type { Person, Stint } from '../../src/types.js';
+import { findEntityCandidates, sharedSizeEst } from '../../src/match/entity.js';
+import type { Affiliation, EntityKind, Person } from '../../src/types.js';
 import { currentEnd, knownAt, unknownEndpoint } from '../../src/types.js';
 
 const NOW = { year: 2026, month: 7 };
 
-function stint(orgId: string, start: Stint['interval']['start'], end: Stint['interval']['end'], over: Partial<Stint> = {}): Stint {
+function aff(
+  entityId: string,
+  kind: EntityKind,
+  start: Affiliation['interval']['start'],
+  end: Affiliation['interval']['end'],
+  over: Partial<Affiliation> = {},
+): Affiliation {
   return {
-    orgNameRaw: orgId, orgId, titleRaw: 'Engineer',
-    function: null, seniority: null, unit: null, unitSizeEst: null, location: null,
+    entityId,
+    entityKind: kind,
+    entityNameRaw: entityId,
+    roleRaw: 'Engineer',
+    function: null,
+    seniority: null,
+    location: null,
+    sizeEst: 40,
+    sizeBasis: 'headcount_aged',
+    artifactKind: null,
     interval: { start, end },
     ...over,
   };
 }
 
-function person(id: string, stints: Stint[]): Person {
+function person(id: string, affiliations: Affiliation[]): Person {
   return {
-    id, linkedinId: null, linkedinSlug: null, linkedinUrlRaw: null, name: id,
-    side: 'internal', sources: [], fetchedAt: 'now', possibleDuplicate: null,
-    stints, educations: [],
+    id,
+    linkedinId: null,
+    linkedinSlug: null,
+    linkedinUrlRaw: null,
+    name: id,
+    side: 'internal',
+    sources: [],
+    fetchedAt: '2026-07-30T00:00:00.000Z',
+    possibleDuplicate: null,
+    affiliations,
+    recommendations: [],
   };
 }
 
-describe('findCoworkerCandidates', () => {
-  it('finds a single overlapping stint pair', () => {
-    const a = person('a', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 3))]);
-    const b = person('b', [stint('company:stripe', knownAt(2019, 1), knownAt(2022, 1))]);
-    const c = findCoworkerCandidates(a, b, NOW);
+describe('findEntityCandidates — simultaneous affiliations', () => {
+  it('finds an overlapping pair at the same company', () => {
+    const a = person('a', [aff('company:stripe', 'company', knownAt(2018, 1), knownAt(2020, 3))]);
+    const b = person('b', [aff('company:stripe', 'company', knownAt(2019, 1), knownAt(2022, 1))]);
+    const c = findEntityCandidates(a, b, NOW);
     expect(c).toHaveLength(1);
-    expect(c[0]!.orgId).toBe('company:stripe');
+    expect(c[0]!.entityId).toBe('company:stripe');
     expect(c[0]!.overlap.months).toBe(14);
+    expect(c[0]!.gapMonths).toBe(0);
   });
 
-  it('emits nothing when the orgs differ', () => {
-    const a = person('a', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1))]);
-    const b = person('b', [stint('company:google', knownAt(2018, 1), knownAt(2020, 1))]);
-    expect(findCoworkerCandidates(a, b, NOW)).toHaveLength(0);
+  it('carries the entity kind through, so scoring can pick a base rate', () => {
+    const a = person('a', [aff('program:school:mit|mba 2016', 'program', knownAt(2014), knownAt(2016))]);
+    const b = person('b', [aff('program:school:mit|mba 2016', 'program', knownAt(2014), knownAt(2016))]);
+    expect(findEntityCandidates(a, b, NOW)[0]!.entityKind).toBe('program');
   });
 
-  it('emits nothing when the same org does not overlap in time', () => {
-    const a = person('a', [stint('company:stripe', knownAt(2010, 1), knownAt(2012, 1))]);
-    const b = person('b', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1))]);
-    expect(findCoworkerCandidates(a, b, NOW)).toHaveLength(0);
+  it('emits nothing when the entity ids differ', () => {
+    const a = person('a', [aff('company:stripe', 'company', knownAt(2018, 1), knownAt(2020, 1))]);
+    const b = person('b', [aff('company:google', 'company', knownAt(2018, 1), knownAt(2020, 1))]);
+    expect(findEntityCandidates(a, b, NOW)).toHaveLength(0);
   });
 
-  it('emits one candidate per overlapping stint pair', () => {
+  it('does not match a company against a school of the same name', () => {
+    // Kind-prefixed ids are what prevent this; the matcher compares ids only.
+    const a = person('a', [aff('company:ashoka', 'company', knownAt(2018, 1), knownAt(2020, 1))]);
+    const b = person('b', [aff('school:ashoka', 'school', knownAt(2018, 1), knownAt(2020, 1))]);
+    expect(findEntityCandidates(a, b, NOW)).toHaveLength(0);
+  });
+
+  it('emits one candidate per affiliation pair sharing an entity', () => {
     const a = person('a', [
-      stint('company:stripe', knownAt(2015, 1), knownAt(2017, 1)),
-      stint('company:stripe', knownAt(2019, 1), knownAt(2021, 1)),
+      aff('company:stripe', 'company', knownAt(2015, 1), knownAt(2017, 1)),
+      aff('company:stripe', 'company', knownAt(2019, 1), knownAt(2021, 1)),
     ]);
-    const b = person('b', [stint('company:stripe', knownAt(2014, 1), currentEnd)]);
-    expect(findCoworkerCandidates(a, b, NOW)).toHaveLength(2);
-  });
-
-  it('keeps a low-confidence candidate rather than filtering it', () => {
-    const a = person('a', [stint('company:stripe', knownAt(2018, 1), unknownEndpoint)]);
-    const b = person('b', [stint('company:stripe', knownAt(2018, 1), knownAt(2024, 1))]);
-    const c = findCoworkerCandidates(a, b, NOW);
-    expect(c).toHaveLength(1);
-    expect(c[0]!.overlap.confidence).toBeLessThan(1);
-  });
-
-  it('skips a stint with no resolved org id', () => {
-    const a = person('a', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1), { orgId: null })]);
-    const b = person('b', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1))]);
-    expect(findCoworkerCandidates(a, b, NOW)).toHaveLength(0);
-  });
-
-  it('reports how long ago the shared stint ended, from the more recent end', () => {
-    const a = person('a', [stint('company:stripe', knownAt(2014, 1), knownAt(2016, 1))]);
-    const b = person('b', [stint('company:stripe', knownAt(2015, 1), knownAt(2020, 1))]);
-    expect(findCoworkerCandidates(a, b, NOW)[0]!.endedYearsAgo).toBe(6);
-  });
-
-  it('reports zero years ago when either side is ongoing', () => {
-    const a = person('a', [stint('company:stripe', knownAt(2014, 1), currentEnd)]);
-    const b = person('b', [stint('company:stripe', knownAt(2015, 1), knownAt(2020, 1))]);
-    expect(findCoworkerCandidates(a, b, NOW)[0]!.endedYearsAgo).toBe(0);
+    const b = person('b', [aff('company:stripe', 'company', knownAt(2014, 1), currentEnd)]);
+    expect(findEntityCandidates(a, b, NOW)).toHaveLength(2);
   });
 
   it('never emits a self-edge', () => {
-    const a = person('a', [stint('company:stripe', knownAt(2018, 1), currentEnd)]);
-    expect(findCoworkerCandidates(a, a, NOW)).toHaveLength(0);
+    const a = person('a', [aff('company:stripe', 'company', knownAt(2018, 1), currentEnd)]);
+    expect(findEntityCandidates(a, a, NOW)).toHaveLength(0);
+  });
+});
+
+describe('findEntityCandidates — sequential affiliations', () => {
+  it('emits a candidate for a non-overlapping pair rather than dropping it', () => {
+    // A left Mar 2019, X joined Mar 2020. They never met; at a tiny entity the
+    // introduction still lands, so scoring decides, not matching.
+    const a = person('a', [aff('company:tinyco', 'company', knownAt(2016, 1), knownAt(2019, 3), { sizeEst: 30 })]);
+    const b = person('b', [aff('company:tinyco', 'company', knownAt(2020, 3), currentEnd, { sizeEst: 30 })]);
+    const c = findEntityCandidates(a, b, NOW);
+    expect(c).toHaveLength(1);
+    expect(c[0]!.overlap.months).toBe(0);
+    expect(c[0]!.gapMonths).toBe(12);
   });
 
-  it('carries both stints through for scoring and evidence', () => {
-    const a = person('a', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1), { titleRaw: 'EM' })]);
-    const b = person('b', [stint('company:stripe', knownAt(2018, 1), knownAt(2020, 1), { titleRaw: 'SWE' })]);
-    const c = findCoworkerCandidates(a, b, NOW)[0]!;
-    expect(c.fromStint.titleRaw).toBe('EM');
-    expect(c.toStint.titleRaw).toBe('SWE');
+  it('emits a candidate for a decades-apart pair, leaving the penalty to scoring', () => {
+    const a = person('a', [aff('company:accenture', 'company', knownAt(2005, 1), knownAt(2007, 1))]);
+    const b = person('b', [aff('company:accenture', 'company', knownAt(2020, 1), currentEnd)]);
+    const c = findEntityCandidates(a, b, NOW);
+    expect(c).toHaveLength(1);
+    expect(c[0]!.gapMonths).toBe(156);
+  });
+
+  it('reports a null gap for an untimed affiliation rather than a number', () => {
+    const a = person('a', [aff('company:tinyco', 'company', unknownEndpoint, unknownEndpoint)]);
+    const b = person('b', [aff('company:tinyco', 'company', knownAt(2019, 1), knownAt(2021, 1))]);
+    const c = findEntityCandidates(a, b, NOW);
+    expect(c).toHaveLength(1);
+    expect(c[0]!.overlap.months).toBe(0);
+    expect(c[0]!.gapMonths).toBeNull();
+  });
+
+  it('keeps a low-confidence overlap rather than filtering it', () => {
+    const a = person('a', [aff('company:stripe', 'company', knownAt(2018, 1), unknownEndpoint)]);
+    const b = person('b', [aff('company:stripe', 'company', knownAt(2018, 1), knownAt(2024, 1))]);
+    const c = findEntityCandidates(a, b, NOW);
+    expect(c).toHaveLength(1);
+    expect(c[0]!.overlap.confidence).toBeLessThan(1);
+  });
+});
+
+describe('findEntityCandidates — artifacts', () => {
+  it('emits a candidate for a shared patent', () => {
+    const patent = (): Affiliation =>
+      aff('artifact:patent:US1234567', 'artifact', knownAt(2021), knownAt(2021), {
+        roleRaw: 'co-inventor',
+        artifactKind: 'patent',
+        sizeEst: 3,
+        sizeBasis: 'provider',
+      });
+    const c = findEntityCandidates(person('a', [patent()]), person('b', [patent()]), NOW);
+    expect(c).toHaveLength(1);
+    expect(c[0]!.entityKind).toBe('artifact');
+    expect(c[0]!.from.artifactKind).toBe('patent');
+  });
+});
+
+describe('findEntityCandidates — recency and size', () => {
+  it('reports how long ago the shared affiliation ended, from the later end', () => {
+    const a = person('a', [aff('company:stripe', 'company', knownAt(2014, 1), knownAt(2016, 1))]);
+    const b = person('b', [aff('company:stripe', 'company', knownAt(2015, 1), knownAt(2020, 1))]);
+    expect(findEntityCandidates(a, b, NOW)[0]!.endedYearsAgo).toBe(6);
+  });
+
+  it('reports zero years ago when either side is ongoing', () => {
+    const a = person('a', [aff('company:stripe', 'company', knownAt(2014, 1), currentEnd)]);
+    const b = person('b', [aff('company:stripe', 'company', knownAt(2015, 1), knownAt(2020, 1))]);
+    expect(findEntityCandidates(a, b, NOW)[0]!.endedYearsAgo).toBe(0);
+  });
+
+  it('carries the shared size estimate', () => {
+    const a = person('a', [aff('company:stripe', 'company', knownAt(2018, 1), knownAt(2020, 1), { sizeEst: 45 })]);
+    const b = person('b', [aff('company:stripe', 'company', knownAt(2018, 1), knownAt(2020, 1), { sizeEst: 60 })]);
+    expect(findEntityCandidates(a, b, NOW)[0]!.sizeEst).toBe(45);
+  });
+
+  it('carries both affiliations through for scoring and evidence', () => {
+    const a = person('a', [aff('company:stripe', 'company', knownAt(2018, 1), knownAt(2020, 1), { roleRaw: 'EM' })]);
+    const b = person('b', [aff('company:stripe', 'company', knownAt(2018, 1), knownAt(2020, 1), { roleRaw: 'SWE' })]);
+    const c = findEntityCandidates(a, b, NOW)[0]!;
+    expect(c.from.roleRaw).toBe('EM');
+    expect(c.to.roleRaw).toBe('SWE');
+  });
+});
+
+describe('sharedSizeEst', () => {
+  const base = (size: number | null) =>
+    aff('company:x', 'company', knownAt(2018, 1), knownAt(2020, 1), { sizeEst: size });
+
+  it('takes the smaller of the two estimates', () => {
+    expect(sharedSizeEst(base(45), base(60))).toBe(45);
+  });
+
+  it('falls back to whichever side has an estimate', () => {
+    expect(sharedSizeEst(base(45), base(null))).toBe(45);
+    expect(sharedSizeEst(base(null), base(45))).toBe(45);
+  });
+
+  it('returns null when neither side has one', () => {
+    expect(sharedSizeEst(base(null), base(null))).toBeNull();
   });
 });
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `npx vitest run tests/match/coworker.test.ts`
-Expected: FAIL — cannot resolve `../../src/match/coworker.js`.
+Run: `npx vitest run tests/match/entity.test.ts`
+Expected: FAIL — cannot resolve `../../src/match/entity.js`.
 
-- [ ] **Step 3: Write `src/match/coworker.ts`**
+- [ ] **Step 3: Write `src/match/entity.ts`**
 
 ```ts
-import type { Overlap, Person, Stint, YearMonth } from '../types.js';
-import { endedYearsAgo, overlapMonths } from '../interval.js';
+import type { Affiliation, EntityKind, Overlap, Person, YearMonth } from '../types.js';
+import { endedYearsAgo, gapMonths, overlapMonths } from '../interval.js';
 
-export interface CoworkerCandidate {
+export interface EntityCandidate {
   fromPersonId: string;
   toPersonId: string;
-  orgId: string;
-  orgName: string;
-  fromStint: Stint;
-  toStint: Stint;
+  entityId: string;
+  entityKind: EntityKind;
+  entityName: string;
+  from: Affiliation;
+  to: Affiliation;
+  /** Intersection; `months` is 0 for a sequential or untimed pair. */
   overlap: Overlap;
+  /** 0 when simultaneous, a positive count when sequential, null when untimed. */
+  gapMonths: number | null;
   endedYearsAgo: number | null;
+  sizeEst: number | null;
 }
 
 /**
- * Every same-org, time-overlapping stint pair. Permissive by design: a weak
- * candidate is scored low and dropped by the display floor, which keeps the
- * factor tunable. Filtering here would make it untunable.
+ * The smaller of the two size estimates. Both people were in the same entity, so
+ * the tighter estimate is the better description of the group they shared.
  */
-export function findCoworkerCandidates(from: Person, to: Person, now: YearMonth): CoworkerCandidate[] {
+export function sharedSizeEst(a: Affiliation, b: Affiliation): number | null {
+  if (a.sizeEst === null) return b.sizeEst;
+  if (b.sizeEst === null) return a.sizeEst;
+  return Math.min(a.sizeEst, b.sizeEst);
+}
+
+/**
+ * Every pair of affiliations sharing an entity id, whether or not they overlap in
+ * time.
+ *
+ * One matcher covers all ten entity kinds because they are all the same
+ * question. Comparison is on `entityId` alone, and ids are kind-prefixed, so a
+ * company and a school with the same name cannot match.
+ *
+ * Nothing is filtered here. A sequential pair, an untimed pair, and a
+ * poorly-dated pair all emit candidates carrying the information scoring needs to
+ * discount them. Dropping them at match time would make the corresponding
+ * scoring factors untunable and would silently lose the small-entity alumni case,
+ * which is real signal.
+ */
+export function findEntityCandidates(
+  from: Person,
+  to: Person,
+  now: YearMonth,
+): EntityCandidate[] {
   if (from.id === to.id) return [];
-  const out: CoworkerCandidate[] = [];
 
-  for (const fs of from.stints) {
-    if (!fs.orgId) continue;
-    for (const ts of to.stints) {
-      if (!ts.orgId || ts.orgId !== fs.orgId) continue;
+  const out: EntityCandidate[] = [];
 
-      const overlap = overlapMonths(fs.interval, ts.interval, now);
-      if (overlap.months <= 0) continue;
+  for (const fa of from.affiliations) {
+    for (const ta of to.affiliations) {
+      if (ta.entityId !== fa.entityId) continue;
+
+      const overlap = overlapMonths(fa.interval, ta.interval, now);
+      const gap = gapMonths(fa.interval, ta.interval, now);
 
       // Recency of the shared window: the later of the two ends.
-      const fa = endedYearsAgo(fs.interval, now);
-      const ta = endedYearsAgo(ts.interval, now);
-      const ended = fa === null && ta === null ? null : Math.min(fa ?? Infinity, ta ?? Infinity);
+      const fEnded = endedYearsAgo(fa.interval, now);
+      const tEnded = endedYearsAgo(ta.interval, now);
+      const ended =
+        fEnded === null && tEnded === null
+          ? null
+          : Math.min(fEnded ?? Infinity, tEnded ?? Infinity);
 
       out.push({
         fromPersonId: from.id,
         toPersonId: to.id,
-        orgId: fs.orgId,
-        orgName: fs.orgNameRaw || ts.orgNameRaw,
-        fromStint: fs,
-        toStint: ts,
+        entityId: fa.entityId,
+        entityKind: fa.entityKind,
+        entityName: fa.entityNameRaw || ta.entityNameRaw,
+        from: fa,
+        to: ta,
         overlap,
+        gapMonths: gap,
         endedYearsAgo: ended === null || ended === Infinity ? null : ended,
+        sizeEst: sharedSizeEst(fa, ta),
       });
     }
   }
+
   return out;
 }
 ```
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `npx vitest run tests/match/coworker.test.ts`
+Run: `npx vitest run tests/match/entity.test.ts`
 Expected: PASS, all cases.
 
-- [ ] **Step 5: Write the failing tests for education matching**
-
-`tests/match/education.test.ts`:
-
-```ts
-import { describe, it, expect } from 'vitest';
-import { findEducationCandidates, programsMatch } from '../../src/match/education.js';
-import type { Education, Person } from '../../src/types.js';
-import { knownAt, unknownEndpoint } from '../../src/types.js';
-
-const NOW = { year: 2026, month: 7 };
-
-function edu(schoolId: string, program: string | null, startY: number | null, endY: number | null): Education {
-  return {
-    schoolNameRaw: schoolId, schoolId, programRaw: program,
-    degreeLevel: null, cohortSizeEst: null,
-    interval: {
-      start: startY === null ? unknownEndpoint : knownAt(startY),
-      end: endY === null ? unknownEndpoint : knownAt(endY),
-    },
-  };
-}
-
-function person(id: string, educations: Education[]): Person {
-  return {
-    id, linkedinId: null, linkedinSlug: null, linkedinUrlRaw: null, name: id,
-    side: 'internal', sources: [], fetchedAt: 'now', possibleDuplicate: null,
-    stints: [], educations,
-  };
-}
-
-describe('programsMatch', () => {
-  it('matches identical programs', () => {
-    expect(programsMatch('MBA Business', 'MBA Business')).toBe(true);
-  });
-
-  it('matches case and punctuation variants', () => {
-    expect(programsMatch('B.Tech Computer Science', 'BTech computer science')).toBe(true);
-  });
-
-  it('does not match different programs', () => {
-    expect(programsMatch('MBA Business', 'B.Tech Computer Science')).toBe(false);
-  });
-
-  it('does not match when either side is null', () => {
-    expect(programsMatch(null, 'MBA')).toBe(false);
-    expect(programsMatch('MBA', null)).toBe(false);
-  });
-});
-
-describe('findEducationCandidates', () => {
-  it('emits a candidate for a shared school', () => {
-    const a = person('a', [edu('school:mit', 'MBA', 2014, 2016)]);
-    const b = person('b', [edu('school:mit', 'MBA', 2014, 2016)]);
-    const c = findEducationCandidates(a, b, NOW);
-    expect(c).toHaveLength(1);
-    expect(c[0]!.schoolId).toBe('school:mit');
-  });
-
-  it('reports overlapping years and matching programs', () => {
-    const a = person('a', [edu('school:mit', 'MBA', 2014, 2016)]);
-    const b = person('b', [edu('school:mit', 'MBA', 2014, 2016)]);
-    const c = findEducationCandidates(a, b, NOW)[0]!;
-    expect(c.yearsOverlapping).toBe(true);
-    expect(c.sameProgram).toBe(true);
-    expect(c.yearGap).toBe(0);
-  });
-
-  it('emits a candidate with no year overlap rather than dropping it', () => {
-    const a = person('a', [edu('school:mit', 'MBA', 2000, 2002)]);
-    const b = person('b', [edu('school:mit', 'MBA', 2014, 2016)]);
-    const c = findEducationCandidates(a, b, NOW);
-    expect(c).toHaveLength(1);
-    expect(c[0]!.yearsOverlapping).toBe(false);
-  });
-
-  it('computes the year gap between graduation years', () => {
-    const a = person('a', [edu('school:mit', 'MBA', 2013, 2015)]);
-    const b = person('b', [edu('school:mit', 'MBA', 2014, 2016)]);
-    expect(findEducationCandidates(a, b, NOW)[0]!.yearGap).toBe(1);
-  });
-
-  it('reports a null year gap when a graduation year is unknown', () => {
-    const a = person('a', [edu('school:mit', 'MBA', null, null)]);
-    const b = person('b', [edu('school:mit', 'MBA', 2014, 2016)]);
-    expect(findEducationCandidates(a, b, NOW)[0]!.yearGap).toBeNull();
-  });
-
-  it('emits nothing for different schools', () => {
-    const a = person('a', [edu('school:mit', 'MBA', 2014, 2016)]);
-    const b = person('b', [edu('school:stanford', 'MBA', 2014, 2016)]);
-    expect(findEducationCandidates(a, b, NOW)).toHaveLength(0);
-  });
-
-  it('emits one candidate per shared-school pair', () => {
-    const a = person('a', [edu('school:mit', 'BS', 2008, 2012), edu('school:mit', 'MBA', 2014, 2016)]);
-    const b = person('b', [edu('school:mit', 'MBA', 2014, 2016)]);
-    expect(findEducationCandidates(a, b, NOW)).toHaveLength(2);
-  });
-
-  it('never emits a self-edge', () => {
-    const a = person('a', [edu('school:mit', 'MBA', 2014, 2016)]);
-    expect(findEducationCandidates(a, a, NOW)).toHaveLength(0);
-  });
-
-  it('skips an entry with no resolved school id', () => {
-    const a = person('a', [{ ...edu('school:mit', 'MBA', 2014, 2016), schoolId: null }]);
-    const b = person('b', [edu('school:mit', 'MBA', 2014, 2016)]);
-    expect(findEducationCandidates(a, b, NOW)).toHaveLength(0);
-  });
-});
-```
-
-- [ ] **Step 6: Run tests to verify they fail**
-
-Run: `npx vitest run tests/match/education.test.ts`
-Expected: FAIL — cannot resolve `../../src/match/education.js`.
-
-- [ ] **Step 7: Write `src/match/education.ts`**
-
-```ts
-import type { Education, Person, YearMonth } from '../types.js';
-import { overlapMonths } from '../interval.js';
-
-export interface EducationCandidate {
-  fromPersonId: string;
-  toPersonId: string;
-  schoolId: string;
-  schoolName: string;
-  fromEdu: Education;
-  toEdu: Education;
-  yearsOverlapping: boolean;
-  sameProgram: boolean;
-  /** Absolute difference in graduation year, or null if either is unknown. */
-  yearGap: number | null;
-}
-
-function normalizeProgram(p: string): string {
-  return p.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
-}
-
-export function programsMatch(a: string | null, b: string | null): boolean {
-  if (!a || !b) return false;
-  return normalizeProgram(a) === normalizeProgram(b);
-}
-
-function gradYear(e: Education): number | null {
-  return e.interval.end.kind === 'known' ? e.interval.end.at.year : null;
-}
-
-/**
- * Every shared-school pair. Non-overlapping years are emitted, not dropped —
- * scoring near-kills them (factor 0.15), which keeps the decision in one place
- * and adjustable.
- */
-export function findEducationCandidates(from: Person, to: Person, now: YearMonth): EducationCandidate[] {
-  if (from.id === to.id) return [];
-  const out: EducationCandidate[] = [];
-
-  for (const fe of from.educations) {
-    if (!fe.schoolId) continue;
-    for (const te of to.educations) {
-      if (!te.schoolId || te.schoolId !== fe.schoolId) continue;
-
-      const fy = gradYear(fe);
-      const ty = gradYear(te);
-
-      out.push({
-        fromPersonId: from.id,
-        toPersonId: to.id,
-        schoolId: fe.schoolId,
-        schoolName: fe.schoolNameRaw || te.schoolNameRaw,
-        fromEdu: fe,
-        toEdu: te,
-        yearsOverlapping: overlapMonths(fe.interval, te.interval, now).months > 0,
-        sameProgram: programsMatch(fe.programRaw, te.programRaw),
-        yearGap: fy !== null && ty !== null ? Math.abs(fy - ty) : null,
-      });
-    }
-  }
-  return out;
-}
-```
-
-- [ ] **Step 8: Run tests to verify they pass**
-
-Run: `npx vitest run tests/match/education.test.ts`
-Expected: PASS, all cases.
-
-- [ ] **Step 9: Run the purity guard**
+- [ ] **Step 5: Run the purity guard**
 
 Run: `npx vitest run tests/purity.test.ts`
-Expected: PASS — `src/match/` must not import providers or read the clock. If it fails, the offending file is named in the failure output.
+Expected: PASS. `src/match/` now exists for the first time, so this is the first run where the guard has anything to inspect. It must not import providers, call `fetch`, read env, or read the clock — `now` arrives as a parameter.
 
-- [ ] **Step 10: Commit**
+- [ ] **Step 6: Run the full suite and typecheck**
+
+Run: `npm test && npx tsc --noEmit`
+Expected: both clean.
+
+- [ ] **Step 7: Commit**
 
 ```bash
-git add src/match/coworker.ts src/match/education.ts tests/match/
-git commit -m "feat: permissive coworker and education candidate matching"
-```
+git add src/match/entity.ts tests/match/entity.test.ts
+git commit -m "feat: one entity-overlap matcher for all ten kinds, including sequential pairs
 
----
+Replaces the separate coworker and education matchers. Comparison is on
+kind-prefixed entity id alone, so companies, degree programmes, cohorts, and
+artifacts all flow through one path.
+
+Sequential (non-overlapping) affiliations now emit candidates carrying gapMonths
+rather than being dropped, which is what makes the small-entity alumni case
+reachable: two people who passed through the same 30-person startup a year apart
+never met, but the introduction still lands. Untimed affiliations report a null
+gap so scoring can treat undated as a state rather than a distance."
+```
 
 ## Task 16: Intra-target-company matching
 
