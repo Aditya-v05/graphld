@@ -1,0 +1,155 @@
+import type { Edge, EdgeEvidence, Path } from '../types.js';
+import type { RankedResult } from './rank.js';
+
+/**
+ * Person id -> display name. `Edge` and `Path` carry only ids (design's
+ * canonical shapes have no room for a denormalized name), so rendering a
+ * human-readable chain needs this lookup from the caller, who already has
+ * the `Person` records the ids came from. A missing id falls back to the
+ * id itself rather than throwing — rendering must never fail on a gap in
+ * the lookup.
+ */
+export type NameLookup = Map<string, string>;
+
+/** Below this, an interval's dating is imprecise enough to flag (design §5, "Intervals are honest about unknowns"). */
+const LOW_CONFIDENCE_THRESHOLD = 0.95;
+
+function displayName(id: string, names: NameLookup): string {
+  return names.get(id) ?? id;
+}
+
+/** `"1 month"` / `"26 months"` — always the unit spelled out, never abbreviated. */
+export function formatMonths(months: number): string {
+  return months === 1 ? '1 month' : `${months} months`;
+}
+
+function formatYearRange(fromYear: number | null, toYear: number | null): string {
+  if (fromYear === null && toYear === null) return 'dates unknown';
+  if (fromYear === null) return `until ${toYear}`;
+  if (toYear === null) return `since ${fromYear}`;
+  return fromYear === toYear ? `${fromYear}` : `${fromYear}–${toYear}`;
+}
+
+function summarizeEntityEvidence(e: Extract<EdgeEvidence, { kind: 'entity' }>): string {
+  const parts: string[] = [];
+  parts.push(`Both at ${e.entityName}`);
+
+  const sizePart =
+    e.sizeEst !== null
+      ? `~${e.sizeEst} people${e.sizeBasis ? ` (${e.sizeBasis})` : ''}`
+      : 'size unknown';
+  parts.push(e.city ? `${sizePart}, ${e.city}` : sizePart);
+
+  const untimed = e.fromYear === null && e.toYear === null;
+  if (untimed) {
+    parts.push('untimed affiliation — no known dates on either side');
+  } else if (e.months > 0) {
+    parts.push(`${formatYearRange(e.fromYear, e.toYear)} (${formatMonths(e.months)} overlap)`);
+  } else if (e.gapMonths > 0) {
+    parts.push(
+      `sequential, not simultaneous — ${formatYearRange(e.fromYear, e.toYear)}, ${formatMonths(e.gapMonths)} apart`,
+    );
+  } else {
+    parts.push(formatYearRange(e.fromYear, e.toYear));
+  }
+
+  if (!untimed && e.intervalConfidence < LOW_CONFIDENCE_THRESHOLD) {
+    parts.push('low-confidence dates');
+  }
+
+  parts.push(`${e.fromRole} / ${e.toRole}`);
+
+  return parts.join(' · ');
+}
+
+function summarizeArtifactEvidence(e: Extract<EdgeEvidence, { kind: 'artifact' }>): string {
+  const label =
+    e.artifactKind === 'patent' ? 'Co-inventors' : e.artifactKind === 'publication' ? 'Co-authors' : 'Collaborators';
+  const yearPart = e.year !== null ? ` (${e.year})` : '';
+  return `${label} on ${e.entityName}${yearPart}`;
+}
+
+function summarizeColleagueEvidence(e: Extract<EdgeEvidence, { kind: 'colleague' }>): string {
+  const parts: string[] = [];
+  parts.push(`Colleagues at ${e.entityName}`);
+  parts.push(e.headcount !== null ? `${e.headcount} people` : 'headcount unknown');
+  parts.push(`${e.fromRole} / ${e.toRole}`);
+  parts.push(e.stale ? `roster fetched ${e.rosterFetchedAt} (stale)` : `roster fetched ${e.rosterFetchedAt}`);
+  return parts.join(' · ');
+}
+
+/**
+ * One deterministic, human-readable line per edge evidence variant. Never
+ * generated text — identical input always yields identical output. This is
+ * the piece the rep actually reads; the score is only sort order (design
+ * §9).
+ */
+export function summarizeEvidence(evidence: EdgeEvidence): string {
+  switch (evidence.kind) {
+    case 'entity':
+      return summarizeEntityEvidence(evidence);
+    case 'artifact':
+      return summarizeArtifactEvidence(evidence);
+    case 'colleague':
+      return summarizeColleagueEvidence(evidence);
+  }
+}
+
+/**
+ * One or more lines for a single edge: the primary evidence line, prefixed
+ * with who-to-who, followed by one brief additional line per corroborating
+ * overlap (design §8.1) — the MBA cohort that corroborates the shared
+ * Stripe stint, not just its strongest overlap.
+ */
+export function renderEdge(edge: Edge, names: NameLookup): string[] {
+  const fromName = displayName(edge.fromPersonId, names);
+  const toName = displayName(edge.toPersonId, names);
+  const lines = [`${fromName} → ${toName}: ${summarizeEvidence(edge.evidence)}`];
+  for (const corroborating of edge.corroborating ?? []) {
+    lines.push(`    + also: ${summarizeEvidence(corroborating.evidence)}`);
+  }
+  return lines;
+}
+
+/**
+ * The full rendering of one path: a header line with its score and the
+ * chain of names, followed by each edge's evidence, indented.
+ */
+export function renderPath(path: Path, names: NameLookup): string {
+  const ids = [path.edges[0]!.fromPersonId, ...path.edges.map((e) => e.toPersonId)];
+  const chain = ids.map((id) => displayName(id, names)).join(' → ');
+  const header = `${path.score.toFixed(2)}  ${chain}`;
+  const body = path.edges.flatMap((edge) => renderEdge(edge, names).map((line) => `  ${line}`));
+  return [header, ...body].join('\n');
+}
+
+/**
+ * The whole rendered result: leads with the champion count, because
+ * plurality of askers is the product's actual strength (design §8.1), then
+ * every shown path, then the collapsed below-floor groups with their
+ * counts. An empty result says plainly that there is no strong path,
+ * rather than returning nothing or something misleadingly thin (design §9).
+ */
+export function renderResult(result: RankedResult, names: NameLookup): string {
+  if (result.shown.length === 0) {
+    return 'No strong path into this account.';
+  }
+
+  const lines: string[] = [];
+  lines.push(`${result.championCount} champion${result.championCount === 1 ? '' : 's'} can help.`);
+  lines.push('');
+
+  for (const path of result.shown) {
+    lines.push(renderPath(path, names));
+    lines.push('');
+  }
+
+  if (result.collapsed.length > 0) {
+    lines.push('Also, below the display floor:');
+    for (const group of result.collapsed) {
+      lines.push(`  ${group.count} weak match${group.count === 1 ? '' : 'es'} via ${group.entityName}`);
+    }
+  }
+
+  return lines.join('\n').trimEnd();
+}
