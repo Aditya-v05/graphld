@@ -1,0 +1,22 @@
+# Non-secret configuration. Credentials live in .env.
+
+[azure]
+endpoint = "https://jairelan2005-6346-resource.cognitiveservices.azure.com/"
+deployment = "gpt-5.6-terra"
+api_version = "2024-12-01-preview"
+
+# Target-side roster data older than this is rendered with a staleness marker.
+ttl_days = 30
+
+# Paths scoring below this are replaced by "no strong path into this account".
+display_floor = 0.15
+
+[pruning]
+# Target-side enrichment shortlist: everyone at or above this seniority tier,
+# plus everyone in the target's own function, capped at max_enrich.
+seniority_floor = "director"
+max_enrich = 80
+
+[pacing]
+min_delay_ms = 1500
+jitter_ms = 1200
