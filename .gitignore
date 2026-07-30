@@ -1,0 +1,31 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# provider response cache and raw fixtures — contain real profile data.
+# git history is not erasable; only redacted fixtures belong in the repo.
+fixtures/
+cache/
+!fixtures/redacted/
+
+# local store
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# node
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/settings.json
