@@ -168,9 +168,9 @@ credits and 30 seconds, and tuning stops happening.
 | Unit | Job | Depends on |
 |---|---|---|
 | `providers/` | Fetch + cache raw responses (Apollo, HarvestAPI, Azure OpenAI). Retries, rate limits, credit accounting. | Network only |
-| `normalize/` | Raw provider JSON → canonical `Person`. The only place that knows provider quirks or calls an LLM. | `providers` cache |
-| `match/` | Find overlaps between two timelines: `(org_id, interval)` and `(school_id, program, interval)` | `normalize` types |
-| `score/` | Overlap → probability. All constants in one config file. | `normalize` types |
+| `normalize/` | Raw provider JSON → canonical `Person` with its affiliations. All extraction (§6) lives here. The only place that knows provider quirks or calls an LLM. | `providers` cache |
+| `match/` | Find shared-entity overlaps between two people: `(entity_id, months, gap_months)`. One matcher for every entity kind. | `normalize` types |
+| `score/` | Overlap → probability. One entity scorer plus the proof override and the colleague scorer. All constants in one config file. | `normalize` types |
 | `path/` | Build 1-hop and 2-hop paths; rank by product of edge probabilities | `score` |
 | `store/` | Persistence: people, orgs, aliases, predictions | — |
 | `cli/` | One target in → ranked paths out | everything |
@@ -184,9 +184,16 @@ graph math, and it is where all fuzzy work lives. Everything downstream is simpl
 Azure OpenAI is used **only inside `normalize`**, and only for fuzzy text → structured
 enum inference:
 
-- `title_raw` → `function`, `seniority`, `unit`
-- organization name → canonical identity (only for names the alias dictionary misses)
-- education `program_raw` → `degree_level`, field of study
+- `role_raw` → `function`, `seniority`, and the narrower entity a role string implies
+  (§6.2 — unit, intern class, rotational programme, founding team)
+- entity name → canonical identity (only for names the alias dictionary misses)
+- education `role_raw` → degree level and field, for the `program` entity
+- cohort labels in free text → `accelerator_batch`, `fellowship`, `military_unit`
+
+The LLM's job here is extraction, never valuation. It may decide that "APM 2017" names a
+40-person rotational cohort; it may never decide what that cohort is worth. Sizes it
+proposes are recorded with `size_basis` so the scorer and the evidence line can both see
+where the number came from.
 
 It is **never** used for scoring, ranking, evidence rendering, or anything requiring
 reproducibility.
@@ -240,6 +247,17 @@ in v1 — there are no labels), the pure side is small enough to port.
 
 One canonical shape, produced by `normalize`, consumed by everything else.
 
+**The central abstraction: every shared history is the same thing.** A job, a degree, a YC
+batch, a military unit, a nonprofit board — all of them are *an affiliation to an entity
+over a time window*, and every edge this system produces is two people affiliated to the
+same entity. There is no per-category type and no per-category scorer. What differs
+between a company and an MBA cohort is one number — how many people were in it — and that
+number is what does the discriminating.
+
+This matters because the categories are an **extraction** problem, not a modelling
+problem. Adding "Thiel Fellowship" or "Google APM 2017" is a row in an extraction table,
+not a new code path.
+
 ```
 Person
   id                  stable identity — see §5.1
@@ -251,41 +269,78 @@ Person
   sources[]           provenance: which provider supplied which fields, and when
   fetched_at          freshness stamp
   possible_duplicate  id of a record this may be the same human as, unmerged
-  stints[]
-  educations[]
+  affiliations[]      every entity this person has belonged to
+  recommendations[]   see §5.2
 
-Stint
-  org_name_raw
-  org_id              canonical
-  title_raw
-  function            derived + confidence
-  seniority           derived + confidence
-  unit                derived + confidence   (division / team, may be null)
+Affiliation
+  entity_id           canonical, see §5.1
+  entity_kind
+  entity_name_raw
+  role_raw            job title / degree+field / batch label / rank / board seat
+  function            derived + confidence   (meaningful for work kinds only)
+  seniority           derived + confidence   (meaningful for work kinds only)
   location            city, region, country  (may be null)
+  size_est            people in this entity, at this time. The discriminating term.
+  size_basis          how size_est was derived — 'provider' | 'title_cohort' |
+                      'kind_prior' | 'headcount_aged' | null
   interval
 
-Education
-  school_name_raw
-  school_id           canonical
-  program_raw
-  degree_level        derived + confidence
-  cohort_size_est     may be null
-  interval
+Entity
+  id                  canonical
+  kind
+  name
+  domain              companies only, may be null
+  headcount_current   companies only, may be null
+  parent_entity_id    a unit, cohort, or program belongs to its company or school
+  aliases[]
 
 Interval
   start               Date | Unknown
   end                 Date | Current | Unknown
-
-Org
-  id, name, domain, headcount_current, industry, aliases[]
 ```
 
-Enums:
+`entity_kind`:
+
+| Kind | Example | Typical size |
+|---|---|---|
+| `company` | Stripe | provider headcount |
+| `company_unit` | Payments, Mumbai office | small, capped |
+| `company_cohort` | Google APM 2017, SWE Intern Summer 2019, founding team | very small, dated |
+| `school` | MIT | large |
+| `program` | MIT MBA 2016, Stanford MS CS 2015 | small, dated |
+| `accelerator_batch` | YC W19 | ~200, dated |
+| `fellowship` | Thiel, KPCB, On Deck, South Park Commons | small, dated |
+| `military_unit` | a named unit or academy | small |
+| `organization` | a nonprofit, a board, an association chapter | small |
+| `artifact` | a patent, a publication, a shared project | 2–10, proof-grade |
+
+Other enums:
 
 - `function`: `sales | marketing | engineering | product | design | finance | legal |
   operations | hr | data | support | exec | other`
 - `seniority`: `ic | senior_ic | lead | manager | director | vp | cxo | founder`
-- `degree_level`: `undergrad | masters | mba | phd | bootcamp | other`
+
+### 5.2 Pair signals
+
+Two people can share attributes that are not affiliations to a common entity. These do not
+create edges; they modulate an already-established pair probability (§7.3).
+
+```
+Recommendation
+  counterparty_slug   who the recommendation is to or from
+  direction           'written_by_this_person' | 'received_by_this_person'
+  entity_id           the shared employer at the time, if stated
+  text_present        boolean — we store no body text
+```
+
+**Not obtainable, and deliberately absent from this design:**
+
+- **Mutual connection count.** LinkedIn computes this between the *viewer* and the
+  profile. A scraper only ever sees its own account's mutuals, never person C's mutuals
+  with person X. There is no price at which profile data yields this.
+- **Shared groups.** Group membership is largely no longer profile-visible.
+
+Both were considered and dropped for these reasons, not overlooked.
 
 ### 5.1 Identity and deduplication
 
@@ -374,70 +429,221 @@ prior, discounted for older stints since companies grow — and lean primarily o
 location** rather than company size. This is the right answer for accuracy reasons
 anyway (see §7).
 
-## 6. Matching
+## 6. Extraction
 
-Pure functions over two `Person` records.
+Extraction quality beats category count. Employment, education, and cohorts with good
+role-string parsing will produce more real paths than fifteen categories extracted
+sloppily. The volunteer, patent, and publication sections are sparsely filled on most
+profiles — real bonuses, not pillars. Build in this order.
 
-**Coworker overlap.** Emit one candidate edge per `(stint_a, stint_b)` pair where
-`stint_a.org_id == stint_b.org_id` and the intervals intersect. Output carries the
-intersection duration in months plus an interval confidence derived from how much of each
-interval was known.
+### 6.1 The pillars
 
-**Education overlap.** Emit one candidate edge per `(edu_a, edu_b)` pair sharing a
-`school_id`. Program match and year overlap are computed but do not gate emission —
-they are scoring factors, including the near-kill for no year overlap.
+**Employment** — roughly 80% of all paths. Each position yields a `company` affiliation,
+and where the role string or location permits, an additional narrower affiliation:
 
-**Internal (target-side) edges.** For the target person X and each enriched target-side
-person B, emit a candidate edge from current-roster co-membership. No history required.
+- `company_unit` when a department, team, or office is identifiable
+- `company_cohort` when the role string names a dated or structurally tiny group
 
-Matching is deliberately permissive. Filtering is scoring's job, and the floor in §9 is
-where weak edges disappear. Killing edges at match time destroys the ability to tune.
+**Education** — each entry yields a `school` affiliation plus, where degree and field are
+present, a `program` affiliation. `Stanford 2015` is 1,700 people; `Stanford MS CS 2015` is
+200. The program is the edge worth having.
+
+Graduate cohorts are the densest network type in this entire inventory. An MBA classmate is
+worth roughly what a small-startup coworker is worth, and the model should say so through
+`size_est`, not through a special case.
+
+### 6.2 Role-string mining
+
+The most underused signal, and the cheapest. The role string frequently contains the
+narrowing that turns a worthless entity into a valuable one:
+
+| Pattern in role string | Yields | Why it matters |
+|---|---|---|
+| `founding engineer`, `founder`, `employee #N`, `first N` | `company_cohort`, size ~5–15 | Five-person overlap regardless of what the company later became |
+| `intern`, `summer 20XX`, `co-op` | `company_cohort`, dated, size ~20–80 | Intern classes are cohorts and are dated by construction |
+| `APM`, `RPM`, `analyst program`, `graduate scheme`, `rotational`, `associate program` | `company_cohort`, size ~20–60 | Turns a 100,000-person employer into a 40-person cohort |
+| `, <Team>` / `(<Division>)` | `company_unit` | Already implemented; distinguish from a location tail |
+
+This is why `size_basis` exists on `Affiliation`. A size of 40 derived from a title cohort
+is a different kind of claim than 40 derived from aged headcount, and the evidence line
+should be able to say which.
+
+### 6.3 Cohort entities
+
+Structurally the best discrimination available, because they are small *and* dated by
+construction. Extract from the role string, the education section, and the volunteer
+section as applicable:
+
+- `accelerator_batch` — YC W19 and equivalents; ~200 people who broadly all know each other
+- `fellowship` — Thiel, KPCB, On Deck, South Park Commons
+- `military_unit` — unit or academy where named; among the strongest civilian-visible ties
+- `organization` — nonprofit boards, association chapters. Small, and board-level ties are
+  senior ties, which matters for who can actually make an introduction
+
+### 6.4 Proof artifacts
+
+Rare, sparsely populated, and categorically different from everything above: these are not
+inference, they are evidence. Two people named on the same patent worked closely together,
+full stop.
+
+- `publications` → co-authors
+- `patents` → co-inventors
+- `projects` → named collaborators
+
+Extract as `artifact` entities with the counterparties as co-affiliates. Their scoring is an
+override, not a multiplier chain (§7.2).
+
+### 6.5 Deliberately excluded
+
+Each of these was considered and rejected:
+
+| Excluded | Why |
+|---|---|
+| Bare geography | Two people in Mumbai is not a relationship |
+| Skills and endorsements | Noise |
+| Same large company, no time overlap, no role narrowing | Noise |
+| Followed pages and influencers | Noise |
+| Licenses and certifications | Huge cohorts, undated |
+| Mutual connection count | Not obtainable — viewer-relative (§5.2) |
+| Shared groups | Largely not profile-visible (§5.2) |
+
+## 6.6 Matching
+
+Pure functions over two `Person` records. One matcher, not one per category.
+
+**Entity overlap.** Emit one candidate per `(affiliation_a, affiliation_b)` pair sharing an
+`entity_id`. Output carries:
+
+- `months` — intersection duration, `0` when the affiliations do not overlap in time
+- `gap_months` — `0` when simultaneous, otherwise the distance between them
+- `confidence` — from interval endpoint certainty (§5)
+
+**Overlap is not required.** This is the significant departure. A left a 30-person startup
+in 2019 and X joined in 2020: they never met, but alumni of tiny companies know *of* each
+other and the introduction still lands. So a non-overlapping pair emits a candidate with
+`gap_months > 0` and lets scoring apply the penalty.
+
+This subsumes the "both alumni of the same small company, any era" case into the same code
+path. There is no separate alumni matcher — a long gap is just a large `gap_months`, and it
+is scoring's job to decide that a 6-year gap at a 40,000-person consultancy is worthless
+while a 1-year gap at a 30-person startup is not.
+
+**Present-day colleague edges.** For the target person X and each enriched target-side
+person B, emit a candidate from current-roster co-membership. Genuinely a different shape —
+no shared history, no interval intersection, and its strength comes from org structure
+rather than from a shared past — so it keeps its own matcher and its own scorer (§7.4).
+
+Matching stays deliberately permissive. Filtering is scoring's job, and the floor in §9 is
+where weak edges disappear. Killing edges at match time destroys the ability to tune them
+back in.
 
 ## 7. Scoring
 
-Each edge is a base rate times independent multipliers. Multiplicative rather than a
-logistic regression because it can be read, explained, and hand-tuned — and hand-tuning
-is the only option until labels exist.
+**One scorer for every entity overlap**, with a per-kind base rate and a size factor that
+carries the discrimination. Multiplicative rather than a logistic regression because it can
+be read, explained, and hand-tuned — and hand-tuning is the only option until labels exist.
 
-### Coworker edge — base `0.35`
+There is no coworker scorer and no education scorer. There is an entity-overlap scorer, a
+proof override, a pair-signal modulator, and a present-day-colleague scorer. Four things,
+not fifteen.
+
+### 7.1 Entity overlap
+
+```
+p = clamp( base[kind]
+         × f_size(size_est)
+         × f_duration(months)
+         × f_gap(gap_months, size_est)
+         × f_function × f_location × f_seniority × f_recency
+         × interval_confidence )
+```
+
+**Per-kind base rates.** The only per-category value in the whole scorer:
+
+| Kind | Base | Reasoning |
+|---|---|---|
+| `company_cohort` | 0.42 | Small and dated by construction |
+| `accelerator_batch` | 0.40 | A YC batch broadly all know each other |
+| `fellowship` | 0.40 | Same structure, smaller |
+| `military_unit` | 0.45 | Among the strongest ties visible on a profile |
+| `company_unit` | 0.38 | |
+| `company` | 0.35 | The workhorse baseline |
+| `organization` | 0.30 | Board and nonprofit ties, senior but lower contact frequency |
+| `program` | 0.22 | A dated degree cohort — well above a bare school |
+| `school` | 0.12 | Sharing a school is a weak prior |
+| `artifact` | — | Override, not a base rate (§7.2) |
+
+Note `program` at 0.22 against `school` at 0.12: this is where the Stanford-2015 versus
+Stanford-MS-CS-2015 distinction lives, and `f_size` then widens the gap further. An MBA
+cohort ends up scoring near a small-company overlap without any special case for MBAs.
+
+**Shared factors**, applied to every kind:
 
 | Factor | Values |
 |---|---|
-| unit size | ≤10 → 2.4 · 11–40 → 2.0 · 41–150 → 1.5 · 151–500 → 1.0 · 501–2k → 0.7 · >2k → 0.45 · **unknown → 0.85** |
-| overlap months | <3 → 0.4 · 3–8 → 0.75 · 9–18 → 1.0 · 19–36 → 1.25 · >36 → 1.4 |
+| size | ≤10 → 2.4 · 11–40 → 2.0 · 41–150 → 1.5 · 151–500 → 1.0 · 501–2k → 0.7 · >2k → 0.45 · **unknown → 0.85** |
+| duration (months) | <3 → 0.4 · 3–8 → 0.75 · 9–18 → 1.0 · 19–36 → 1.25 · >36 → 1.4 |
 | function | same → 1.4 · adjacent → 1.1 · distant → 0.75 · unknown → 0.9 |
 | location | same city → 1.35 · same country → 0.9 · different → 0.6 · unknown → 0.95 |
 | seniority | likely mgr↔report → 1.5 · same tier → 1.25 · 1 tier apart → 1.1 · 3+ apart and no unit match → 0.5 |
 | recency (years since end) | 0–3 → 1.0 · 4–7 → 0.9 · 8–12 → 0.75 · >12 → 0.6 |
 
-**Unit size, not company size.** Two people in "Global Markets Technology, Mumbai" at a
-50,000-person bank sat in a floor of ~40 people for three years. That is a *stronger*
-edge than two people at a 300-person startup in different functions. The scorer resolves
-the smallest identifiable unit — company → division → team → location — and uses that
-size.
+**Size, not company size.** The affiliation carries `size_est` for its own entity, so
+"Global Markets Technology, Mumbai" at a 50,000-person bank enters the scorer as ~40, not
+50,000. This is why extraction matters more than scoring: the scorer is only as good as the
+narrowest entity extraction found.
+
+**Unresolvable ≠ huge.** `unknown → 0.85`, not `0.45`. Unresolvable size is *uncertainty*,
+not hugeness, and conflating the two throws away real paths.
 
 **Location is first-class.** At large employers, same-office is most of the signal.
 
-**Unresolvable ≠ huge.** `unknown → 0.85`, not `0.45`. When the unit cannot be resolved
-that is *uncertainty*, not absence, and conflating the two throws away real paths.
+**Recency** discounts contactability decay, not bond decay.
 
-**Recency** discounts for contactability decay, not bond decay.
+### 7.2 The gap factor — sequential affiliations
 
-### Education edge — base `0.12`
+`f_gap` handles the non-overlapping case, and it is **gated on size**, because a sequential
+overlap only means anything at a small entity:
 
-Deliberately about a third of the coworker base; sharing a school is a weak prior.
+| gap_months | size ≤ 40 | size 41–150 | size > 150 or unknown |
+|---|---|---|---|
+| 0 (simultaneous) | 1.00 | 1.00 | 1.00 |
+| 1–12 | 0.55 | 0.35 | 0.08 |
+| 13–36 | 0.40 | 0.22 | 0.05 |
+| 37–84 | 0.25 | 0.12 | 0.03 |
+| > 84 | 0.15 | 0.06 | 0.02 |
 
-| Factor | Values |
-|---|---|
-| cohort size | ≤50 → 2.5 · ≤200 → 1.6 · ≤1000 → 1.0 · >1000 → 0.6 |
-| program match | same program, same year → 2.2 · same program ±1yr → 1.5 · same school, different program → 0.8 |
-| level | mba/masters → 1.4 · phd → 1.5 · undergrad → 1.0 |
-| year overlap | none → 0.15 |
+At a 30-person startup a one-year gap retains 55% of the edge — they know *of* each other
+and the introduction lands. At a 40,000-person consultancy the same gap retains 8%, which
+the display floor then removes. The old "no year overlap → 0.15" education near-kill is
+subsumed by this table: it falls out of large cohort size rather than being a separate rule.
 
-Graduate programs outperform undergrad here — smaller cohorts, professional context.
-No year overlap is a near-kill: alumni affinity is not a warm intro.
+This roughly doubles edge count on small-entity overlaps, which is the point.
 
-### Internal edge (B ↔ X at the target today) — base `0.30`
+### 7.3 Proof artifacts and pair signals
+
+**Artifacts override rather than multiply.** A shared patent between two people at a
+40,000-person employer would be shredded by `f_size` if run through the chain. So:
+
+```
+p = artifact_floor[kind]      // patent 0.88, publication 0.85, project 0.75
+```
+
+No multipliers, no size factor. Two people named on the same patent worked closely
+together; nothing else the model knows should be able to argue that down.
+
+**Recommendations are near-proof.** A written recommendation is a confirmed strong tie:
+`recommendation_floor = 0.80`, applied the same way. Direction matters only for rendering —
+either direction establishes the tie.
+
+**Pair signals modulate, they do not create.** A recommendation cannot manufacture a path
+where no shared entity exists; it raises one that does. Applied after edge combination
+(§8.1), never as a standalone edge.
+
+### 7.4 Present-day colleague edge — base `0.30`
+
+Keeps its own scorer because it has no shared history and no interval: its strength comes
+from present org structure.
 
 | Factor | Values |
 |---|---|
@@ -450,13 +656,15 @@ No year overlap is a near-kill: alumni affinity is not a warm intro.
 300-person company are in the same weekly meeting. A VP Sales and a backend IC at a
 4,000-person company are not.
 
-### Rules
+### 7.5 Rules
 
 - Clamp every edge probability at **0.92**. Never claim certainty.
-- Interval confidence multiplies the coworker edge directly — a poorly-dated overlap
-  scores lower than a well-dated one of the same length.
-- All constants live in one config file with a version string. That version is recorded
-  on every logged prediction.
+- Interval confidence multiplies the entity edge directly — a poorly-dated overlap scores
+  below a well-dated one of the same length.
+- All constants live in one config file with a version string, recorded on every logged
+  prediction.
+- Adding an entity kind means adding a base rate and an extractor. It must never mean
+  adding a scorer.
 
 ### These numbers are guesses
 
@@ -640,8 +848,11 @@ only ground truth available in v1, so it is treated as a first-class artifact.
 2. `providers` — fetch + disk cache + rate limiting, against the observed shapes.
 3. **Coverage measurement.** Both indexers against our own company; compare union vs.
    each alone (§5.1). Decides whether Apollo stays in our-side indexing at all.
-4. `normalize` — canonical types, identity resolution and dedup, interval handling, org
-   resolution, LLM inference with caching. The careful piece.
+4. `normalize` — canonical types, identity resolution and dedup, interval handling, entity
+   resolution, extraction (§6), LLM inference with caching. The careful piece, and the one
+   that determines the ceiling on everything downstream. Build the pillars first
+   (employment, education, role-string mining); add cohorts, organizations, and artifacts
+   after the pipeline is end-to-end green.
 5. `match` — overlap detection. Pure.
 6. `score` — factors and config. Pure.
 7. `path` — build and rank. Pure.
