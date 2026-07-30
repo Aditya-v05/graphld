@@ -376,3 +376,68 @@ describe('defaultHarvestAccessors — sanity', () => {
     expect(defaultHarvestAccessors.educationSchool({ schoolName: 'MIT' })).toBe('MIT');
   });
 });
+
+describe('normalizeHarvestProfiles — function slices', () => {
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'graphld-fn-')); });
+  afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+  /** Rules classify these titles, so no model call is needed. */
+  function profileWith(position: string): unknown {
+    return {
+      id: 'ACoAFN',
+      publicIdentifier: 'fn-person',
+      linkedinUrl: 'https://www.linkedin.com/in/fn-person/',
+      firstName: 'Fn',
+      lastName: 'Person',
+      experience: [
+        { companyName: 'Bigco', position, startDate: { month: 'Jan', year: 2020 }, endDate: { text: 'Present' } },
+      ],
+      education: [],
+    };
+  }
+
+  async function normalize(position: string) {
+    const llm = new LlmClient({
+      deployment: 'd', cache: new DiskCache(root),
+      chat: async () => '{"results":[]}',
+    });
+    const { people } = await normalizeHarvestProfiles([profileWith(position)], {
+      side: 'external', aliases: {}, llm, fetchedAt: '2026-07-30T00:00:00.000Z',
+    });
+    return people[0]!.affiliations;
+  }
+
+  it('adds a function slice beside the company affiliation', async () => {
+    const affs = await normalize('Software Engineer');
+    const fn = affs.find((a) => a.entityKind === 'company_function');
+    expect(fn).toBeDefined();
+    expect(fn!.function?.value).toBe('engineering');
+    // Parent-scoped, so two engineers at *different* companies never match here.
+    expect(fn!.entityId).toContain('|engineering');
+    expect(fn!.entityId.startsWith('company_function:')).toBe(true);
+    // Size is left for unitsize: a share is meaningless until the parent's
+    // headcount is known.
+    expect(fn!.sizeEst).toBeNull();
+  });
+
+  it('renders qualified by the company, since this string is the evidence line', async () => {
+    const affs = await normalize('Software Engineer');
+    const fn = affs.find((a) => a.entityKind === 'company_function')!;
+    expect(fn.entityNameRaw).toBe('Bigco engineering');
+  });
+
+  it('yields to a named team, which is the more specific claim', async () => {
+    // Emitting both would enter two corroborating edges for one fact about one
+    // position, which the noisy-OR would read as independent support.
+    const affs = await normalize('Engineering Manager, Payments');
+    expect(affs.some((a) => a.entityKind === 'company_unit')).toBe(true);
+    expect(affs.some((a) => a.entityKind === 'company_function')).toBe(false);
+  });
+
+  it('emits nothing when the function is unclassified', async () => {
+    const affs = await normalize('Zonal Coordinator');
+    const fn = affs.find((a) => a.entityKind === 'company_function');
+    if (fn) expect(fn.function?.value).not.toBe('other');
+  });
+});

@@ -3,6 +3,7 @@ import type { Affiliation, Entity, EntityKind, Person, YearMonth } from '../../s
 import { currentEnd, knownAt } from '../../src/types.js';
 import {
   ANNUAL_GROWTH,
+  FUNCTION_SHARES,
   NAMED_UNIT_CEILING,
   estimateHeadcountThen,
   estimateSizes,
@@ -211,5 +212,83 @@ describe('estimateSizes — existing data and purity', () => {
     expect(result[0]).not.toBe(original);
     expect(result[0]!.affiliations).not.toBe(original.affiliations);
     expect(result[0]!.affiliations[0]).not.toBe(original.affiliations[0]);
+  });
+});
+
+describe('estimateSizes — function slices', () => {
+  const COMPANY_ID = 'company:domain:big.com';
+  const FN_ID = 'company_function:company:domain:big.com|engineering';
+
+  function fnSetup(fn: 'engineering' | 'other', headcount: number | null) {
+    const entities = new Map<string, Entity>([
+      [COMPANY_ID, entity({ id: COMPANY_ID, kind: 'company', headcountCurrent: headcount })],
+    ]);
+    const aff = affiliation({
+      entityId: `company_function:${COMPANY_ID}|${fn}`,
+      entityKind: 'company_function',
+      function: { value: fn, confidence: 0.9 },
+      interval: { start: knownAt(2020, 1), end: currentEnd },
+    });
+    return estimateSizes([person({ affiliations: [aff] })], entities, NOW)[0]!.affiliations[0]!;
+  }
+
+  it('sizes a function as a share of the company, not the whole company', () => {
+    const out = fnSetup('engineering', 1000);
+    expect(out.sizeEst).toBe(Math.round(1000 * FUNCTION_SHARES.engineering));
+    expect(out.sizeBasis).toBe('kind_prior');
+  });
+
+  it('does not cap a function at the named-unit ceiling', () => {
+    // The distinction that motivates the separate kind: engineering at a large
+    // company is genuinely several hundred people. Capping it at 120 would
+    // overstate two engineers' closeness as badly as using the full headcount
+    // understates it.
+    const out = fnSetup('engineering', 5000);
+    expect(out.sizeEst).toBeGreaterThan(NAMED_UNIT_CEILING);
+    expect(out.sizeEst).toBe(Math.round(5000 * FUNCTION_SHARES.engineering));
+  });
+
+  it('lets an unclassified function narrow nothing', () => {
+    // `other` must not shrink the denominator: that would manufacture closeness
+    // out of a failure to classify the title.
+    const out = fnSetup('other', 1000);
+    expect(out.sizeEst).toBe(1000);
+    expect(FUNCTION_SHARES.other).toBe(1);
+  });
+
+  it('inherits the parent headcount with no Entity record of its own', () => {
+    // The latent bug this fixed. Units, cohorts and function slices are
+    // synthesised from titles during extraction, while the entity map is built
+    // from what the providers returned — so a child usually has no record.
+    // Requiring one meant sizeEst stayed null and the affiliation fell into the
+    // unknown-size bucket, discarding the term that does the discriminating.
+    const out = fnSetup('engineering', 1000);
+    expect(out.sizeEst).not.toBeNull();
+    expect(FN_ID).toBe(`company_function:${COMPANY_ID}|engineering`);
+  });
+
+  it('still reports genuine uncertainty when the parent has no headcount', () => {
+    const out = fnSetup('engineering', null);
+    expect(out.sizeEst).toBeNull();
+    expect(out.sizeBasis).toBeNull();
+  });
+
+  it('ages the company before taking the share', () => {
+    const entities = new Map<string, Entity>([
+      [COMPANY_ID, entity({ id: COMPANY_ID, kind: 'company', headcountCurrent: 1000 })],
+    ]);
+    const aff = affiliation({
+      entityId: FN_ID,
+      entityKind: 'company_function',
+      function: { value: 'engineering', confidence: 0.9 },
+      // Exactly ten years before NOW, so the aging factor is unambiguous.
+      interval: { start: knownAt(2016, 1), end: knownAt(2016, 7) },
+    });
+    const out = estimateSizes([person({ affiliations: [aff] })], entities, NOW)[0]!.affiliations[0]!;
+    // Ten years of growth reversed, then the engineering share of that. The
+    // order matters: sharing first and aging second would give a different
+    // number, and the share is of the company as it was then.
+    const aged = Math.round(1000 / Math.pow(ANNUAL_GROWTH, 10));
+    expect(out.sizeEst).toBe(Math.round(aged * FUNCTION_SHARES.engineering));
   });
 });

@@ -323,6 +323,36 @@ function buildAffiliations(
       interval,
     });
 
+    // A shared function at a shared company, when the title names no narrower
+    // team. Two engineers at an 1,800-person firm were not two of 1,800 people:
+    // they were two of that firm's engineers, which is the denominator the size
+    // factor should see. `function` is already inferred for every position, so
+    // this is extraction, not new scoring logic — the existing matcher and scorer
+    // handle it as they handle any other entity kind.
+    //
+    // Only when there is no structural unit, and never for `other`. A named team
+    // is the more specific claim and supersedes this one; emitting both would
+    // enter two corroborating edges for what is a single fact about a single
+    // position, which the noisy-OR would then read as independent support.
+    if (!roleFacts.narrower && roleFacts.function && roleFacts.function.value !== 'other') {
+      const fn = roleFacts.function.value;
+      affiliations.push({
+        entityId: childEntityId(companyId, 'company_function', fn),
+        entityKind: 'company_function',
+        entityNameRaw: `${companyName} ${fn}`,
+        roleRaw,
+        function: roleFacts.function,
+        seniority: roleFacts.seniority,
+        location: null,
+        // Left null so unitsize derives it as a share of the parent headcount;
+        // a share is only meaningful once the company's size is known.
+        sizeEst: null,
+        sizeBasis: null,
+        artifactKind: null,
+        interval,
+      });
+    }
+
     if (roleFacts.narrower) {
       const childId = childEntityId(companyId, roleFacts.narrower.kind, roleFacts.narrower.label);
       affiliations.push({

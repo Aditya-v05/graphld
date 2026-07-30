@@ -42,6 +42,7 @@ const RawConfigSchema = z.object({
     .object({
       company: z.number().min(0).max(1),
       company_unit: z.number().min(0).max(1),
+      company_function: z.number().min(0).max(1),
       company_cohort: z.number().min(0).max(1),
       school: z.number().min(0).max(1),
       program: z.number().min(0).max(1),

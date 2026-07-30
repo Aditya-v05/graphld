@@ -1,5 +1,6 @@
-import type { Affiliation, Entity, EntityKind, Person, SizeBasis, YearMonth } from '../types.js';
+import type { Affiliation, Entity, EntityKind, Function_, Person, SizeBasis, YearMonth } from '../types.js';
 import { endedYearsAgo } from '../interval.js';
+import { parentOf } from '../entities.js';
 
 /**
  * A named team or dated cohort is order-100 people whatever its parent
@@ -30,6 +31,39 @@ const NARROW_KINDS: ReadonlySet<EntityKind> = new Set<EntityKind>([
 ]);
 
 /**
+ * Rough share of a company's headcount by function.
+ *
+ * A function is not a named team and must not be sized like one. "Global Markets
+ * Technology, Mumbai" is order-100 people whatever the bank's size, so
+ * `NAMED_UNIT_CEILING` fits it; engineering at an 1,800-person software company
+ * is several hundred, and capping it at 120 would overstate the closeness of two
+ * engineers as badly as using the full headcount understates it.
+ *
+ * These are priors, not measurements — hence `sizeBasis: 'kind_prior'` — and they
+ * are deliberately coarse. Their job is only to put a function slice in the right
+ * order of magnitude relative to the whole company. They sum to more than 1
+ * because titles overlap functions and no company matches one profile; the model
+ * needs a defensible fraction, not a partition.
+ */
+export const FUNCTION_SHARES: Readonly<Record<Function_, number>> = {
+  engineering: 0.35,
+  sales: 0.2,
+  support: 0.12,
+  operations: 0.12,
+  marketing: 0.08,
+  data: 0.06,
+  finance: 0.05,
+  product: 0.05,
+  hr: 0.04,
+  design: 0.03,
+  legal: 0.02,
+  exec: 0.02,
+  // Deliberately 1: an unclassified function narrows nothing, so it must not be
+  // allowed to shrink the denominator and manufacture closeness.
+  other: 1,
+};
+
+/**
  * Providers report today's headcount; scoring needs the size at the time of
  * the affiliation. Companies grow, so age `now` backwards by compounding
  * `ANNUAL_GROWTH` over `yearsAgo`, floored at `MIN_HEADCOUNT` so the model
@@ -58,14 +92,23 @@ function estimateAffiliationSize(
   if (affiliation.sizeEst !== null) return affiliation;
 
   const entity = entities.get(affiliation.entityId);
-  if (!entity) return affiliation;
+  const kind = entity?.kind ?? affiliation.entityKind;
+  const isFunction = kind === 'company_function';
+  const narrow = hasNarrowCeiling(kind);
 
-  const narrow = hasNarrowCeiling(entity.kind);
+  let baseHeadcount = entity?.headcountCurrent ?? null;
 
-  let baseHeadcount = entity.headcountCurrent;
-  if (baseHeadcount === null && narrow && entity.parentEntityId !== null) {
-    const parent = entities.get(entity.parentEntityId);
-    baseHeadcount = parent?.headcountCurrent ?? null;
+  // Inherit the parent's headcount. The parent is resolved from the child's own
+  // id rather than only from `entity.parentEntityId`, because a child entity
+  // frequently has no `Entity` record of its own — units, cohorts and function
+  // slices are synthesised from titles during extraction, while the entity map is
+  // built from what the providers returned. Requiring a record meant every such
+  // affiliation silently kept `sizeEst: null` and fell into the unknown-size
+  // scoring bucket, discarding the one term that makes a narrow group score like
+  // the small group it was.
+  if (baseHeadcount === null && (narrow || isFunction)) {
+    const parentId = entity?.parentEntityId ?? parentOf(affiliation.entityId);
+    if (parentId !== null) baseHeadcount = entities.get(parentId)?.headcountCurrent ?? null;
   }
 
   // Unresolvable size is genuine uncertainty; scoring treats it as such, so
@@ -76,8 +119,18 @@ function estimateAffiliationSize(
   const aged = estimateHeadcountThen(baseHeadcount, yearsAgo);
   if (aged === null) return affiliation;
 
-  const sizeEst = narrow ? Math.min(aged, NAMED_UNIT_CEILING) : aged;
-  const sizeBasis: SizeBasis = affiliation.sizeBasis ?? (narrow ? 'kind_prior' : 'headcount_aged');
+  let sizeEst: number;
+  if (isFunction) {
+    // A share of the company, floored but never capped at NAMED_UNIT_CEILING:
+    // engineering at a large company really is hundreds of people.
+    const share = FUNCTION_SHARES[affiliation.function?.value ?? 'other'];
+    sizeEst = Math.max(MIN_HEADCOUNT, Math.round(aged * share));
+  } else {
+    sizeEst = narrow ? Math.min(aged, NAMED_UNIT_CEILING) : aged;
+  }
+
+  const sizeBasis: SizeBasis =
+    affiliation.sizeBasis ?? (narrow || isFunction ? 'kind_prior' : 'headcount_aged');
 
   return { ...affiliation, sizeEst, sizeBasis };
 }

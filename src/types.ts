@@ -71,6 +71,7 @@ export interface Overlap {
 export type EntityKind =
   | 'company'
   | 'company_unit'
+  | 'company_function'
   | 'company_cohort'
   | 'school'
   | 'program'
@@ -81,7 +82,7 @@ export type EntityKind =
   | 'artifact';
 
 export const ENTITY_KINDS: readonly EntityKind[] = [
-  'company', 'company_unit', 'company_cohort', 'school', 'program',
+  'company', 'company_unit', 'company_function', 'company_cohort', 'school', 'program',
   'accelerator_batch', 'fellowship', 'military_unit', 'organization', 'artifact',
 ];
 

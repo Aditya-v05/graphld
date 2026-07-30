@@ -305,6 +305,7 @@ Interval
 |---|---|---|
 | `company` | Stripe | provider headcount |
 | `company_unit` | Payments, Mumbai office | small, capped |
+| `company_function` | engineering at Ramco Systems | share of headcount |
 | `company_cohort` | Google APM 2017, SWE Intern Summer 2019, founding team | very small, dated |
 | `school` | MIT | large |
 | `program` | MIT MBA 2016, Stanford MS CS 2015 | small, dated |
@@ -442,6 +443,24 @@ profiles — real bonuses, not pillars. Build in this order.
 and where the role string or location permits, an additional narrower affiliation:
 
 - `company_unit` when a department or team is identifiable
+- `company_function` when it is not, but the inferred function is known and not
+  `other`. Two engineers at an 1,800-person company were not two of 1,800
+  people; they were two of that company's engineers, and the size factor should
+  see that denominator. Emitted only in the absence of a named unit — a team is
+  the more specific claim, and emitting both would enter two corroborating edges
+  for a single fact about a single position, which the noisy-OR would misread as
+  independent support.
+
+  Sized as a share of the parent's aged headcount (`FUNCTION_SHARES` in
+  `normalize/unitsize.ts`), explicitly *not* subject to `NAMED_UNIT_CEILING`:
+  engineering at a large company really is several hundred people, and capping it
+  at 120 would overstate closeness as badly as the full headcount understates it.
+  The shares are coarse priors, marked `kind_prior`, and `other` is 1 so that a
+  failure to classify a title can never shrink a denominator.
+
+  Measured effect: Kandavel A and the target both worked in engineering at Ramco
+  Systems with 14 months of overlap. Against the whole company (~1,029 aged) the
+  path scored 0.28; against engineering (~360) it scores 0.53.
 - `company_cohort` when the role string names a dated or structurally tiny group
 
 **Education** — each entry yields a `school` affiliation plus, where degree and field are
@@ -567,6 +586,7 @@ p = clamp( base[kind]
 | `fellowship` | 0.40 | Same structure, smaller |
 | `military_unit` | 0.45 | Among the strongest ties visible on a profile |
 | `company_unit` | 0.38 | |
+| `company_function` | 0.37 | Stronger than the bare company, weaker than a named team: inferred from a title rather than stated. |
 | `company` | 0.35 | The workhorse baseline |
 | `organization` | 0.30 | Board and nonprofit ties, senior but lower contact frequency |
 | `program` | 0.22 | A dated degree cohort — well above a bare school |

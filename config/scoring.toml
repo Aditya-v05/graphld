@@ -37,6 +37,10 @@ accelerator_batch = 0.40
 fellowship        = 0.40
 military_unit     = 0.45
 company_unit      = 0.38
+# A shared function inside a shared company: stronger than the bare company,
+# weaker than a named team, since a function is inferred from a title rather
+# than stated.
+company_function  = 0.37
 company           = 0.35
 organization      = 0.30
 program           = 0.22
