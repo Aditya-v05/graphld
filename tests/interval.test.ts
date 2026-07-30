@@ -185,10 +185,19 @@ describe('gapMonths', () => {
     expect(gapMonths(a, b, NOW)).toBe(48);
   });
 
-  it('returns null when no direction is computable', () => {
+  it('measures a gap from two known facts even when one start is unknown', () => {
+    // B left Jan 2016, A arrived Jan 2018. B's start is unrecorded and irrelevant:
+    // you do not need to know when B joined to know they had left 24 months earlier.
     const a = iv(knownAt(2018, 1), unknownEndpoint);
     const b = iv(unknownEndpoint, knownAt(2016, 1));
-    // A's end unknown blocks one direction; B's start unknown blocks the other.
+    expect(gapMonths(a, b, NOW)).toBe(24);
+  });
+
+  it('returns null when neither direction is computable', () => {
+    // Both starts known, both ends unrecorded: there is no way to tell who left
+    // first, so no separation can be established in either direction.
+    const a = iv(knownAt(2018, 1), unknownEndpoint);
+    const b = iv(knownAt(2016, 1), unknownEndpoint);
     expect(gapMonths(a, b, NOW)).toBeNull();
   });
 });
