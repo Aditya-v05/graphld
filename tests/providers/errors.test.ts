@@ -66,7 +66,7 @@ describe('classifyResponse', () => {
 
   it('classifies an unquoted, syntactically invalid weak-marker body as auth', () => {
     // Not valid JSON at all. Redundant with the unparseable arm today, but pins
-    // that arm so a future refactor of looksLikeDataResponse cannot drop it.
+    // that arm so a future refactor of weakMarkerApplies cannot drop it.
     const body = 'just a moment';
     expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('auth');
   });
@@ -81,6 +81,36 @@ describe('classifyResponse', () => {
 
   it('classifies a bare numeric body with no marker as ok', () => {
     expect(classifyResponse({ status: 200, contentType: 'application/json', body: '123' })).toBe('ok');
+  });
+
+  it('classifies a JSON-enveloped interstitial with only a weak marker as auth', () => {
+    // No strong marker present. Markup and phrase are both inside the same
+    // "html" field, so the leaf-scoped check must fire on its own — this is
+    // the case that proves the leaf path works, distinct from the earlier
+    // test which also carries a strong marker and would pass regardless.
+    const body = '{"html":"<html><head><title>Just a moment...</title></head><body>please wait</body></html>"}';
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('auth');
+  });
+
+  it('does not conjoin markup and a weak marker landing in different fields', () => {
+    // The reviewer's false positive: a legitimate roster where one record's
+    // job field contains markup and an unrelated record's bio field contains
+    // an ambiguous phrase. Neither field carries both, so this must stay ok.
+    const body = JSON.stringify({
+      people: [
+        { id: 1, job: 'Frontend engineer, wrote <script>console.log(1)</script> as a demo snippet.' },
+        { id: 2, bio: 'On leave; attention required for urgent handoff before departure.' },
+      ],
+    });
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('ok');
+  });
+
+  it('catches a weak marker past the old 4000-character slice boundary in an unparseable body', () => {
+    // Pins the removal of the slice(0, 4000) cap: the body is not valid JSON,
+    // so it takes the unconditional whole-body branch, and the marker sits
+    // well beyond the old cutoff.
+    const body = '<div>' + 'x'.repeat(4500) + 'attention required</div>';
+    expect(classifyResponse({ status: 200, contentType: 'application/json', body })).toBe('auth');
   });
 });
 

@@ -116,4 +116,12 @@ describe('DiskCache', () => {
     c.set('apollo-x', { v: 2 });
     expect(c.get('apollo-x')).toEqual({ v: 2 });
   });
+
+  it('distinguishes a stored null value from a miss', () => {
+    const c = new DiskCache(root);
+    c.set('apollo-null', null);
+    expect(c.has('apollo-null')).toBe(true);
+    expect(c.get('apollo-null')).toBeNull();
+    expect(c.get('apollo-null')).not.toBeUndefined();
+  });
 });
