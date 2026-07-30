@@ -1,0 +1,215 @@
+import { describe, it, expect } from 'vitest';
+import type { Affiliation, Entity, EntityKind, Person, YearMonth } from '../../src/types.js';
+import { currentEnd, knownAt } from '../../src/types.js';
+import {
+  ANNUAL_GROWTH,
+  NAMED_UNIT_CEILING,
+  estimateHeadcountThen,
+  estimateSizes,
+} from '../../src/normalize/unitsize.js';
+
+const NOW: YearMonth = { year: 2026, month: 7 };
+
+const NARROW_KINDS: EntityKind[] = [
+  'company_unit',
+  'company_cohort',
+  'program',
+  'accelerator_batch',
+  'fellowship',
+  'military_unit',
+  'organization',
+];
+
+function entity(overrides: Partial<Entity> = {}): Entity {
+  return {
+    id: 'e-default',
+    kind: 'company',
+    name: 'Some Entity',
+    domain: null,
+    headcountCurrent: 1000,
+    parentEntityId: null,
+    aliases: [],
+    ...overrides,
+  };
+}
+
+function affiliation(overrides: Partial<Affiliation> = {}): Affiliation {
+  return {
+    entityId: 'e-default',
+    entityKind: 'company',
+    entityNameRaw: 'Some Entity',
+    roleRaw: 'Engineer',
+    function: null,
+    seniority: null,
+    location: null,
+    sizeEst: null,
+    sizeBasis: null,
+    artifactKind: null,
+    interval: { start: knownAt(2020, 1), end: currentEnd },
+    ...overrides,
+  };
+}
+
+function person(overrides: Partial<Person> = {}): Person {
+  return {
+    id: 'p-default',
+    linkedinId: null,
+    linkedinSlug: null,
+    linkedinUrlRaw: null,
+    name: 'Someone',
+    side: 'external',
+    sources: [],
+    fetchedAt: '2026-07-01T00:00:00.000Z',
+    possibleDuplicate: null,
+    affiliations: [affiliation()],
+    recommendations: [],
+    ...overrides,
+  };
+}
+
+describe('estimateHeadcountThen', () => {
+  it('returns null when current headcount is null', () => {
+    expect(estimateHeadcountThen(null, 5)).toBeNull();
+  });
+
+  it('returns the current value when yearsAgo is null', () => {
+    expect(estimateHeadcountThen(1000, null)).toBe(1000);
+  });
+
+  it('returns the current value when yearsAgo is zero (ongoing)', () => {
+    expect(estimateHeadcountThen(1000, 0)).toBe(1000);
+  });
+
+  it('returns the current value when yearsAgo is negative', () => {
+    expect(estimateHeadcountThen(1000, -4)).toBe(1000);
+  });
+
+  it('discounts headcount further back for more years ago', () => {
+    const oneYear = estimateHeadcountThen(1000, 1)!;
+    const fiveYears = estimateHeadcountThen(1000, 5)!;
+    expect(oneYear).toBe(Math.round(1000 / ANNUAL_GROWTH));
+    expect(fiveYears).toBe(Math.round(1000 / Math.pow(ANNUAL_GROWTH, 5)));
+    expect(fiveYears).toBeLessThan(oneYear);
+  });
+
+  it('floors the aged estimate at 5', () => {
+    expect(estimateHeadcountThen(10, 30)).toBe(5);
+  });
+});
+
+describe('estimateSizes — companies', () => {
+  it('uses current headcount as-is for an ongoing affiliation', () => {
+    const e = entity({ id: 'acme', headcountCurrent: 500 });
+    const p = person({ affiliations: [affiliation({ entityId: 'acme', interval: { start: knownAt(2020), end: currentEnd } })] });
+    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW);
+    expect(result!.affiliations[0]!.sizeEst).toBe(500);
+    expect(result!.affiliations[0]!.sizeBasis).toBe('headcount_aged');
+  });
+
+  it('ages headcount backwards using the affiliation end date', () => {
+    const e = entity({ id: 'acme', headcountCurrent: 1000 });
+    const p = person({
+      affiliations: [
+        affiliation({ entityId: 'acme', interval: { start: knownAt(2018, 1), end: knownAt(2025, 7) } }),
+      ],
+    });
+    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW);
+    expect(result!.affiliations[0]!.sizeEst).toBe(Math.round(1000 / ANNUAL_GROWTH));
+    expect(result!.affiliations[0]!.sizeBasis).toBe('headcount_aged');
+  });
+
+  it('does not inflate a small company toward the named-unit ceiling', () => {
+    const e = entity({ id: 'tiny', kind: 'company', headcountCurrent: 20 });
+    const p = person({
+      affiliations: [affiliation({ entityId: 'tiny', interval: { start: knownAt(2020), end: currentEnd } })],
+    });
+    const [result] = estimateSizes([p], new Map([['tiny', e]]), NOW);
+    expect(result!.affiliations[0]!.sizeEst).toBe(20);
+    expect(result!.affiliations[0]!.sizeBasis).toBe('headcount_aged');
+  });
+
+  it('leaves sizeEst null when the entity cannot be found', () => {
+    const p = person({ affiliations: [affiliation({ entityId: 'ghost' })] });
+    const [result] = estimateSizes([p], new Map(), NOW);
+    expect(result!.affiliations[0]!.sizeEst).toBeNull();
+    expect(result!.affiliations[0]!.sizeBasis).toBeNull();
+  });
+
+  it('leaves sizeEst null when the entity has no headcountCurrent', () => {
+    const e = entity({ id: 'acme', headcountCurrent: null });
+    const p = person({ affiliations: [affiliation({ entityId: 'acme' })] });
+    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW);
+    expect(result!.affiliations[0]!.sizeEst).toBeNull();
+  });
+});
+
+describe('estimateSizes — narrow kinds', () => {
+  it.each(NARROW_KINDS)('caps %s at NAMED_UNIT_CEILING regardless of parent size', (kind) => {
+    const e = entity({ id: 'unit', kind, headcountCurrent: 50_000 });
+    const p = person({
+      affiliations: [affiliation({ entityId: 'unit', entityKind: kind, interval: { start: knownAt(2022), end: currentEnd } })],
+    });
+    const [result] = estimateSizes([p], new Map([['unit', e]]), NOW);
+    expect(result!.affiliations[0]!.sizeEst).toBe(NAMED_UNIT_CEILING);
+    expect(result!.affiliations[0]!.sizeBasis).toBe('kind_prior');
+  });
+
+  it('falls back to the parent entity headcount when the narrow entity has none of its own', () => {
+    const parent = entity({ id: 'bigbank', kind: 'company', headcountCurrent: 50_000 });
+    const unit = entity({ id: 'unit', kind: 'company_unit', headcountCurrent: null, parentEntityId: 'bigbank' });
+    const p = person({
+      affiliations: [
+        affiliation({ entityId: 'unit', entityKind: 'company_unit', interval: { start: knownAt(2022), end: currentEnd } }),
+      ],
+    });
+    const [result] = estimateSizes(
+      [p],
+      new Map([
+        ['unit', unit],
+        ['bigbank', parent],
+      ]),
+      NOW,
+    );
+    expect(result!.affiliations[0]!.sizeEst).toBe(NAMED_UNIT_CEILING);
+    expect(result!.affiliations[0]!.sizeBasis).toBe('kind_prior');
+  });
+
+  it('leaves sizeEst null when neither the narrow entity nor its parent has headcount', () => {
+    const parent = entity({ id: 'bigbank', kind: 'company', headcountCurrent: null });
+    const unit = entity({ id: 'unit', kind: 'company_unit', headcountCurrent: null, parentEntityId: 'bigbank' });
+    const p = person({ affiliations: [affiliation({ entityId: 'unit', entityKind: 'company_unit' })] });
+    const [result] = estimateSizes(
+      [p],
+      new Map([
+        ['unit', unit],
+        ['bigbank', parent],
+      ]),
+      NOW,
+    );
+    expect(result!.affiliations[0]!.sizeEst).toBeNull();
+  });
+});
+
+describe('estimateSizes — existing data and purity', () => {
+  it('leaves an affiliation with an existing sizeEst untouched', () => {
+    const e = entity({ id: 'acme', headcountCurrent: 999 });
+    const p = person({
+      affiliations: [affiliation({ entityId: 'acme', sizeEst: 42, sizeBasis: 'provider' })],
+    });
+    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW);
+    expect(result!.affiliations[0]!.sizeEst).toBe(42);
+    expect(result!.affiliations[0]!.sizeBasis).toBe('provider');
+  });
+
+  it('does not mutate the input people or affiliations', () => {
+    const e = entity({ id: 'acme', headcountCurrent: 1000 });
+    const original = person({ affiliations: [affiliation({ entityId: 'acme' })] });
+    const snapshot = JSON.parse(JSON.stringify(original));
+    const result = estimateSizes([original], new Map([['acme', e]]), NOW);
+
+    expect(original).toEqual(snapshot);
+    expect(result[0]).not.toBe(original);
+    expect(result[0]!.affiliations).not.toBe(original.affiliations);
+    expect(result[0]!.affiliations[0]).not.toBe(original.affiliations[0]);
+  });
+});
