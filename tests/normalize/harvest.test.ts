@@ -1,0 +1,274 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  normalizeHarvestProfile,
+  normalizeHarvestProfiles,
+  defaultHarvestAccessors,
+  type NormalizeOpts,
+} from '../../src/normalize/harvest.js';
+import { LlmClient } from '../../src/providers/llm.js';
+import { DiskCache } from '../../src/providers/cache.js';
+import { drainUnclassifiedTails } from '../../src/normalize/roles.js';
+import { drainUnresolved } from '../../src/entities.js';
+import type { AliasMap } from '../../src/entities.js';
+
+let root: string;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'graphld-harvest-'));
+  drainUnclassifiedTails();
+  drainUnresolved();
+});
+afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+function llm(chat?: (req: { user: string }) => Promise<string>): LlmClient {
+  return new LlmClient({
+    deployment: 'd',
+    cache: new DiskCache(root),
+    chat: chat ?? (async () => '{"results":[]}'),
+  });
+}
+
+function opts(overrides: Partial<NormalizeOpts> = {}): NormalizeOpts {
+  const aliases: AliasMap = {};
+  return {
+    side: 'external',
+    aliases,
+    llm: llm(),
+    fetchedAt: '2026-07-30T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('normalizeHarvestProfile — identity', () => {
+  it('prefers a stable provider id over the slug', async () => {
+    const raw = {
+      id: 'abc123',
+      linkedinUrl: 'https://www.linkedin.com/in/jane-doe',
+      firstName: 'Jane',
+      lastName: 'Doe',
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    expect(p.linkedinId).toBe('abc123');
+    expect(p.id).toBe('li:abc123');
+  });
+
+  it('canonicalises the slug from a linkedin URL', async () => {
+    const raw = { linkedinUrl: 'https://www.linkedin.com/in/Jane-Doe/', name: 'Jane Doe' };
+    const p = await normalizeHarvestProfile(raw, opts());
+    expect(p.linkedinSlug).toBe('jane-doe');
+    expect(p.linkedinUrlRaw).toBe(raw.linkedinUrl);
+    expect(p.id).toBe('slug:jane-doe');
+  });
+
+  it('never lets a raw URL land in linkedinSlug via the bare-slug fallback', async () => {
+    // No linkedinUrl at all; publicIdentifier is itself a URL-shaped string. The
+    // bare-slug regex must reject it (it contains ':' and '/'), not accept it.
+    // A position is included so identity can still resolve at the name+org tier.
+    const raw = {
+      publicIdentifier: 'https://evil.example.com/in/jane',
+      name: 'Jane Doe',
+      experience: [{ companyName: 'Acme', title: 'Engineer' }],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    expect(p.linkedinSlug).toBeNull();
+  });
+
+  it('accepts a bare publicIdentifier as the slug when no URL is present', async () => {
+    const raw = { publicIdentifier: 'jane-doe123', name: 'Jane Doe' };
+    const p = await normalizeHarvestProfile(raw, opts());
+    expect(p.linkedinSlug).toBe('jane-doe123');
+    expect(p.id).toBe('slug:jane-doe123');
+  });
+});
+
+describe('normalizeHarvestProfile — employment', () => {
+  it('emits one company affiliation per position', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/multi',
+      name: 'Multi Co',
+      experience: [
+        { companyName: 'Acme Corp', title: 'Engineer', startDate: '2018', endDate: '2020' },
+        { companyName: 'Globex', title: 'Manager', startDate: '2020', endDate: 'Present' },
+      ],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    const companyAffs = p.affiliations.filter((a) => a.entityKind === 'company');
+    expect(companyAffs).toHaveLength(2);
+    expect(companyAffs[0]!.entityNameRaw).toBe('Acme Corp');
+    expect(companyAffs[1]!.entityNameRaw).toBe('Globex');
+    expect(companyAffs[1]!.interval.end).toEqual({ kind: 'current' });
+  });
+
+  it('skips a position with no company', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/nocorp',
+      name: 'No Corp',
+      experience: [{ title: 'Freelancer', startDate: '2019', endDate: 'Present' }],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    expect(p.affiliations).toHaveLength(0);
+  });
+
+  it('parses dates, including Present becoming current, and leaves missing dates unknown', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/dated',
+      name: 'Dated Person',
+      experience: [
+        { companyName: 'Acme', title: 'Engineer', startDate: '2018', endDate: 'Present' },
+        { companyName: 'Initech', title: 'Analyst' },
+      ],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    const [acme, initech] = p.affiliations.filter((a) => a.entityKind === 'company');
+    expect(acme!.interval).toEqual({ start: { kind: 'known', at: { year: 2018 } }, end: { kind: 'current' } });
+    expect(initech!.interval).toEqual({ start: { kind: 'unknown' }, end: { kind: 'unknown' } });
+  });
+
+  it('produces a second affiliation for a cohort role, with the right child entity id and size basis', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/founder',
+      name: 'A Founder',
+      experience: [{ companyName: 'Acme Corp', title: 'Founding Engineer', startDate: '2015', endDate: '2018' }],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    expect(p.affiliations).toHaveLength(2);
+    const [company, cohort] = p.affiliations;
+    expect(company!.entityKind).toBe('company');
+    expect(cohort!.entityKind).toBe('company_cohort');
+    expect(cohort!.entityId).toBe(`company_cohort:${company!.entityId}|founding team`);
+    expect(cohort!.sizeBasis).toBe('title_cohort');
+    expect(cohort!.sizeEst).toBe(10);
+    expect(cohort!.interval).toEqual(company!.interval);
+  });
+});
+
+describe('normalizeHarvestProfile — education', () => {
+  it('emits a school affiliation plus a programme affiliation when a degree or field is present', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/student',
+      name: 'A Student',
+      education: [
+        { schoolName: 'Stanford University', degree: 'MS', fieldOfStudy: 'Computer Science', period: '2013 - 2015' },
+      ],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    const school = p.affiliations.find((a) => a.entityKind === 'school');
+    const program = p.affiliations.find((a) => a.entityKind === 'program');
+    expect(school).toBeDefined();
+    expect(school!.entityNameRaw).toBe('Stanford University');
+    expect(school!.interval).toEqual({ start: { kind: 'known', at: { year: 2013 } }, end: { kind: 'known', at: { year: 2015 } } });
+    expect(program).toBeDefined();
+    expect(program!.entityId).toBe(`program:${school!.entityId}|ms computer science`);
+  });
+
+  it('emits only a school affiliation when neither degree nor field is present', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/student2',
+      name: 'Another Student',
+      education: [{ schoolName: 'Stanford University', period: '2013 - 2015' }],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    expect(p.affiliations.filter((a) => a.entityKind === 'school')).toHaveLength(1);
+    expect(p.affiliations.filter((a) => a.entityKind === 'program')).toHaveLength(0);
+  });
+});
+
+describe('normalizeHarvestProfile — organizations, artifacts, recommendations', () => {
+  it('emits an organization affiliation for volunteering', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/vol',
+      name: 'Vol Unteer',
+      volunteering: [{ organization: 'Red Cross', role: 'Board Member', startDate: '2019', endDate: 'Present' }],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    const org = p.affiliations.find((a) => a.entityKind === 'organization');
+    expect(org).toBeDefined();
+    expect(org!.entityNameRaw).toBe('Red Cross');
+    expect(org!.roleRaw).toBe('Board Member');
+  });
+
+  it('emits artifact affiliations with artifactKind set, for publications, patents, and projects', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/inventor',
+      name: 'An Inventor',
+      publications: [{ title: 'A Paper on Graphs' }],
+      patents: [{ title: 'Widget Improvement', patentNumber: 'US1234567B2' }],
+      projects: [{ title: 'Side Project' }],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    const artifacts = p.affiliations.filter((a) => a.entityKind === 'artifact');
+    expect(artifacts).toHaveLength(3);
+    expect(artifacts.map((a) => a.artifactKind).sort()).toEqual(['patent', 'project', 'publication']);
+    const patent = artifacts.find((a) => a.artifactKind === 'patent')!;
+    expect(patent.sizeEst).toBe(3);
+    expect(patent.sizeBasis).toBe('kind_prior');
+  });
+
+  it('records recommendations with a canonicalised counterparty slug and never the body', async () => {
+    const raw = {
+      linkedinUrl: 'https://www.linkedin.com/in/recommended',
+      name: 'Rec Ipient',
+      recommendationsReceived: [
+        { linkedinUrl: 'https://www.linkedin.com/in/Recommender-One', text: 'Great colleague, highly skilled.' },
+      ],
+      recommendationsGiven: [
+        { linkedinUrl: 'https://www.linkedin.com/in/recommender-two' },
+      ],
+    };
+    const p = await normalizeHarvestProfile(raw, opts());
+    expect(p.recommendations).toHaveLength(2);
+    const received = p.recommendations.find((r) => r.direction === 'received')!;
+    expect(received.counterpartySlug).toBe('recommender-one');
+    expect(received.textPresent).toBe(true);
+    const given = p.recommendations.find((r) => r.direction === 'written')!;
+    expect(given.counterpartySlug).toBe('recommender-two');
+    expect(given.textPresent).toBe(false);
+    expect(JSON.stringify(p.recommendations)).not.toContain('Great colleague');
+  });
+});
+
+describe('normalizeHarvestProfile — provenance', () => {
+  it('names harvest as the provider and lists the fields it supplied', async () => {
+    const raw = {
+      id: 'abc',
+      linkedinUrl: 'https://www.linkedin.com/in/full',
+      name: 'Full Person',
+      experience: [{ companyName: 'Acme', title: 'Engineer', startDate: '2018', endDate: 'Present' }],
+    };
+    const p = await normalizeHarvestProfile(raw, opts({ fetchedAt: '2026-01-01T00:00:00.000Z' }));
+    expect(p.sources).toHaveLength(1);
+    expect(p.sources[0]!.provider).toBe('harvest');
+    expect(p.sources[0]!.fetchedAt).toBe('2026-01-01T00:00:00.000Z');
+    expect(p.sources[0]!.fields).toEqual(expect.arrayContaining(['id', 'linkedinUrl', 'name', 'positions']));
+  });
+});
+
+describe('normalizeHarvestProfiles — batching', () => {
+  it('makes a single inferRoles/LLM call for many profiles', async () => {
+    let calls = 0;
+    const client = llm(async () => {
+      calls += 1;
+      return '{"results":[]}';
+    });
+    // Titles designed to require the LLM residue path (no rule match) so the
+    // batch actually reaches the model rather than resolving purely from rules.
+    const raws = Array.from({ length: 5 }, (_, i) => ({
+      linkedinUrl: `https://www.linkedin.com/in/person-${i}`,
+      name: `Person ${i}`,
+      experience: [{ companyName: `Company ${i}`, title: 'Zonal Coordinator, Special Projects' }],
+    }));
+    const people = await normalizeHarvestProfiles(raws, opts({ llm: client }));
+    expect(people).toHaveLength(5);
+    expect(calls).toBe(1);
+  });
+});
+
+describe('defaultHarvestAccessors — sanity', () => {
+  it('reads the expected shape directly', () => {
+    expect(defaultHarvestAccessors.positionCompany({ companyName: 'Acme' })).toBe('Acme');
+    expect(defaultHarvestAccessors.educationSchool({ schoolName: 'MIT' })).toBe('MIT');
+  });
+});
