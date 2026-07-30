@@ -521,6 +521,8 @@ The highest-risk module in the project. An invented end date manufactures a mult
   - `resolveStart(e: Endpoint, other: Interval, now: YearMonth): { at: number; penalty: number } | null`
   - `resolveEnd(e: Endpoint, start: number, now: YearMonth): { at: number; penalty: number } | null`
   - `overlapMonths(a: Interval, b: Interval, now: YearMonth): Overlap`
+  - `gapMonths(a: Interval, b: Interval, now: YearMonth): number` — whole months between two
+    non-overlapping intervals; `0` when they intersect
   - `endedYearsAgo(i: Interval, now: YearMonth): number | null`
   - `startYear(i: Interval): number | null`
 
@@ -543,7 +545,7 @@ Year-only endpoints resolve pessimistically on purpose: the failure we are guard
 
 ```ts
 import { describe, it, expect } from 'vitest';
-import { overlapMonths, endedYearsAgo, startYear, toMonthIndex } from '../src/interval.js';
+import { overlapMonths, gapMonths, endedYearsAgo, startYear, toMonthIndex } from '../src/interval.js';
 import { knownAt, currentEnd, unknownEndpoint, type Interval } from '../src/types.js';
 
 const NOW = { year: 2026, month: 7 };
@@ -656,6 +658,53 @@ describe('overlapMonths — never inflates', () => {
   });
 });
 
+describe('gapMonths', () => {
+  it('returns zero for overlapping intervals', () => {
+    const a = iv(knownAt(2018, 1), knownAt(2020, 3));
+    const b = iv(knownAt(2019, 1), knownAt(2022, 1));
+    expect(gapMonths(a, b, NOW)).toBe(0);
+  });
+
+  it('returns zero for containment', () => {
+    const a = iv(knownAt(2015, 1), knownAt(2025, 1));
+    const b = iv(knownAt(2019, 6), knownAt(2020, 6));
+    expect(gapMonths(a, b, NOW)).toBe(0);
+  });
+
+  it('measures the gap when a ends before b starts', () => {
+    // A leaves Mar 2019, B joins Mar 2020: never met, twelve months apart.
+    const a = iv(knownAt(2016, 1), knownAt(2019, 3));
+    const b = iv(knownAt(2020, 3), knownAt(2022, 1));
+    expect(gapMonths(a, b, NOW)).toBe(12);
+  });
+
+  it('is symmetric', () => {
+    const a = iv(knownAt(2016, 1), knownAt(2019, 3));
+    const b = iv(knownAt(2020, 3), knownAt(2022, 1));
+    expect(gapMonths(a, b, NOW)).toBe(gapMonths(b, a, NOW));
+  });
+
+  it('returns zero for adjacent intervals', () => {
+    const a = iv(knownAt(2018, 1), knownAt(2020, 1));
+    const b = iv(knownAt(2020, 1), knownAt(2022, 1));
+    expect(gapMonths(a, b, NOW)).toBe(0);
+  });
+
+  it('measures a long gap across many years', () => {
+    const a = iv(knownAt(2005, 1), knownAt(2007, 1));
+    const b = iv(knownAt(2020, 1), knownAt(2022, 1));
+    expect(gapMonths(a, b, NOW)).toBe(156);
+  });
+
+  it('uses the same pessimistic endpoint resolution as overlapMonths', () => {
+    // Year-only start resolves to December, so the gap shrinks rather than grows.
+    const a = iv(knownAt(2016, 1), knownAt(2019, 3));
+    const yearOnly = iv(knownAt(2020), knownAt(2022, 1));
+    const explicit = iv(knownAt(2020, 12), knownAt(2022, 1));
+    expect(gapMonths(a, yearOnly, NOW)).toBe(gapMonths(a, explicit, NOW));
+  });
+});
+
 describe('endedYearsAgo', () => {
   it('returns zero for an ongoing stint', () => {
     expect(endedYearsAgo(iv(knownAt(2020, 1), currentEnd), NOW)).toBe(0);
@@ -756,6 +805,30 @@ export function overlapMonths(a: Interval, b: Interval, now: YearMonth): Overlap
   const months = Math.max(0, hi - lo);
 
   return { months, confidence };
+}
+
+/**
+ * Whole months separating two intervals that do not intersect; `0` when they do.
+ *
+ * This is what makes sequential affiliations usable: A left a 30-person startup
+ * in 2019 and X joined in 2020, so they never met — but alumni of tiny entities
+ * know *of* each other and an introduction still lands. Scoring applies a
+ * size-gated penalty to this number; matching does not filter on it.
+ *
+ * Endpoint resolution is identical to overlapMonths, so ambiguity shortens the
+ * gap for the same reason it shortens an intersection.
+ */
+export function gapMonths(a: Interval, b: Interval, now: YearMonth): number {
+  const nowIdx = toMonthIndex(now);
+  const aStart = resolveStartEndpoint(a.start, nowIdx);
+  const bStart = resolveStartEndpoint(b.start, nowIdx);
+  const aEnd = resolveEndEndpoint(a.end, aStart.at, now);
+  const bEnd = resolveEndEndpoint(b.end, bStart.at, now);
+
+  // Positive only when one interval ends strictly before the other begins.
+  const aBeforeB = bStart.at - aEnd.at;
+  const bBeforeA = aStart.at - bEnd.at;
+  return Math.max(0, aBeforeB, bBeforeA);
 }
 
 /** Whole years since the interval ended. `0` if ongoing, `null` if unknowable. */
