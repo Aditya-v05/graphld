@@ -7,6 +7,7 @@ import { openDb } from '../../src/store/db.js';
 import { loadPeople } from '../../src/store/people.js';
 import { DiskCache } from '../../src/providers/cache.js';
 import { LlmClient } from '../../src/providers/llm.js';
+import { loadScoringConfig } from '../../src/score/config.js';
 
 let root: string;
 let db: ReturnType<typeof openDb>;
@@ -136,6 +137,7 @@ function makeDeps(): { deps: IndexDeps; calls: string[] } {
       now: NOW,
       fetchedAt: FETCHED,
       maxRosterPages: 20,
+      functionShares: loadScoringConfig().entity.functionShare,
     },
     calls,
   };

@@ -451,8 +451,11 @@ and where the role string or location permits, an additional narrower affiliatio
   for a single fact about a single position, which the noisy-OR would misread as
   independent support.
 
-  Sized as a share of the parent's aged headcount (`FUNCTION_SHARES` in
-  `normalize/unitsize.ts`), explicitly *not* subject to `NAMED_UNIT_CEILING`:
+  Sized as a share of the parent's aged headcount, tunable in
+  `config/scoring.toml` under `[entity.function_share]` and reaching
+  `normalize/unitsize.ts` as a required parameter — no in-code default, so the
+  table cannot be silently bypassed. Explicitly *not* subject to
+  `NAMED_UNIT_CEILING`:
   engineering at a large company really is several hundred people, and capping it
   at 120 would overstate closeness as badly as the full headcount understates it.
   The shares are coarse priors, marked `kind_prior`, and `other` is 1 so that a

@@ -140,6 +140,10 @@ async function main(): Promise<void> {
     apiVersion: app.azure.apiVersion,
   });
 
+  // Loaded once: `index` needs the function shares for sizing, and `lookup`
+  // and `eval` need the whole thing.
+  const cfg = loadScoringConfig();
+
   const deps: IndexDeps = {
     apollo,
     harvest,
@@ -149,6 +153,7 @@ async function main(): Promise<void> {
     now: yearMonthNow(),
     fetchedAt: isoNow(),
     maxRosterPages: app.apollo.maxRosterPages,
+    functionShares: cfg.entity.functionShare,
   };
 
   if (command === 'index') {
@@ -221,7 +226,7 @@ async function main(): Promise<void> {
     }
 
     const r = await lookup(
-      { ...deps, cfg: loadScoringConfig(), app },
+      { ...deps, cfg, app },
       {
         targetUrl,
         targetDomain: target.domain,
@@ -249,7 +254,6 @@ async function main(): Promise<void> {
 
   if (command === 'eval') {
     const cases = loadEvalCases();
-    const cfg = loadScoringConfig();
 
     // Our-side slugs are needed to grade every case, so resolve them once.
     const slugById = new Map<string, string | null>(

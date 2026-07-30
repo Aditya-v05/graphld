@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import type { Entity, Person, Side, YearMonth } from '../types.js';
+import type { Entity, Person, Side, YearMonth, FunctionShares } from '../types.js';
 import type { ApolloClient } from '../providers/apollo.js';
 import { DEFAULT_MAX_ROSTER_PAGES, mergeRosterPages, peopleSearchBody } from '../providers/apollo.js';
 import type { HarvestClient } from '../providers/harvest.js';
@@ -26,6 +26,11 @@ export interface IndexDeps {
   fetchedAt: string;
   /** Ceiling on Apollo roster pages. See `config/app.toml`'s `apollo.max_roster_pages`. */
   maxRosterPages: number;
+  /**
+   * Headcount share per function, for sizing `company_function` slices. From
+   * `config/scoring.toml`'s `[entity.function_share]`.
+   */
+  functionShares: FunctionShares;
 }
 
 /**
@@ -165,7 +170,7 @@ export async function indexCompany(
   const merged = mergePeople([harvestPeople, apolloNorm.people]);
 
   const entityMap = new Map<string, Entity>(apolloNorm.entities.map((e) => [e.id, e]));
-  const withSizes: Person[] = estimateSizes(merged, entityMap, deps.now);
+  const withSizes: Person[] = estimateSizes(merged, entityMap, deps.now, deps.functionShares);
 
   saveEntities(deps.db, apolloNorm.entities);
   savePeople(deps.db, withSizes);

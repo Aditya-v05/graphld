@@ -3,11 +3,17 @@ import type { Affiliation, Entity, EntityKind, Person, YearMonth } from '../../s
 import { currentEnd, knownAt } from '../../src/types.js';
 import {
   ANNUAL_GROWTH,
-  FUNCTION_SHARES,
   NAMED_UNIT_CEILING,
   estimateHeadcountThen,
   estimateSizes,
 } from '../../src/normalize/unitsize.js';
+import { loadScoringConfig } from '../../src/score/config.js';
+
+/**
+ * The real shares from config/scoring.toml, not a test-local copy: these tests
+ * are partly checking that the shipped table produces sane sizes.
+ */
+const FUNCTION_SHARES = loadScoringConfig().entity.functionShare;
 
 const NOW: YearMonth = { year: 2026, month: 7 };
 
@@ -102,7 +108,7 @@ describe('estimateSizes — companies', () => {
   it('uses current headcount as-is for an ongoing affiliation', () => {
     const e = entity({ id: 'acme', headcountCurrent: 500 });
     const p = person({ affiliations: [affiliation({ entityId: 'acme', interval: { start: knownAt(2020), end: currentEnd } })] });
-    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW);
+    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW, FUNCTION_SHARES);
     expect(result!.affiliations[0]!.sizeEst).toBe(500);
     expect(result!.affiliations[0]!.sizeBasis).toBe('headcount_aged');
   });
@@ -114,7 +120,7 @@ describe('estimateSizes — companies', () => {
         affiliation({ entityId: 'acme', interval: { start: knownAt(2018, 1), end: knownAt(2025, 7) } }),
       ],
     });
-    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW);
+    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW, FUNCTION_SHARES);
     expect(result!.affiliations[0]!.sizeEst).toBe(Math.round(1000 / ANNUAL_GROWTH));
     expect(result!.affiliations[0]!.sizeBasis).toBe('headcount_aged');
   });
@@ -124,14 +130,14 @@ describe('estimateSizes — companies', () => {
     const p = person({
       affiliations: [affiliation({ entityId: 'tiny', interval: { start: knownAt(2020), end: currentEnd } })],
     });
-    const [result] = estimateSizes([p], new Map([['tiny', e]]), NOW);
+    const [result] = estimateSizes([p], new Map([['tiny', e]]), NOW, FUNCTION_SHARES);
     expect(result!.affiliations[0]!.sizeEst).toBe(20);
     expect(result!.affiliations[0]!.sizeBasis).toBe('headcount_aged');
   });
 
   it('leaves sizeEst null when the entity cannot be found', () => {
     const p = person({ affiliations: [affiliation({ entityId: 'ghost' })] });
-    const [result] = estimateSizes([p], new Map(), NOW);
+    const [result] = estimateSizes([p], new Map(), NOW, FUNCTION_SHARES);
     expect(result!.affiliations[0]!.sizeEst).toBeNull();
     expect(result!.affiliations[0]!.sizeBasis).toBeNull();
   });
@@ -139,7 +145,7 @@ describe('estimateSizes — companies', () => {
   it('leaves sizeEst null when the entity has no headcountCurrent', () => {
     const e = entity({ id: 'acme', headcountCurrent: null });
     const p = person({ affiliations: [affiliation({ entityId: 'acme' })] });
-    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW);
+    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW, FUNCTION_SHARES);
     expect(result!.affiliations[0]!.sizeEst).toBeNull();
   });
 });
@@ -150,7 +156,7 @@ describe('estimateSizes — narrow kinds', () => {
     const p = person({
       affiliations: [affiliation({ entityId: 'unit', entityKind: kind, interval: { start: knownAt(2022), end: currentEnd } })],
     });
-    const [result] = estimateSizes([p], new Map([['unit', e]]), NOW);
+    const [result] = estimateSizes([p], new Map([['unit', e]]), NOW, FUNCTION_SHARES);
     expect(result!.affiliations[0]!.sizeEst).toBe(NAMED_UNIT_CEILING);
     expect(result!.affiliations[0]!.sizeBasis).toBe('kind_prior');
   });
@@ -170,6 +176,7 @@ describe('estimateSizes — narrow kinds', () => {
         ['bigbank', parent],
       ]),
       NOW,
+      FUNCTION_SHARES,
     );
     expect(result!.affiliations[0]!.sizeEst).toBe(NAMED_UNIT_CEILING);
     expect(result!.affiliations[0]!.sizeBasis).toBe('kind_prior');
@@ -186,6 +193,7 @@ describe('estimateSizes — narrow kinds', () => {
         ['bigbank', parent],
       ]),
       NOW,
+      FUNCTION_SHARES,
     );
     expect(result!.affiliations[0]!.sizeEst).toBeNull();
   });
@@ -197,7 +205,7 @@ describe('estimateSizes — existing data and purity', () => {
     const p = person({
       affiliations: [affiliation({ entityId: 'acme', sizeEst: 42, sizeBasis: 'provider' })],
     });
-    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW);
+    const [result] = estimateSizes([p], new Map([['acme', e]]), NOW, FUNCTION_SHARES);
     expect(result!.affiliations[0]!.sizeEst).toBe(42);
     expect(result!.affiliations[0]!.sizeBasis).toBe('provider');
   });
@@ -206,7 +214,7 @@ describe('estimateSizes — existing data and purity', () => {
     const e = entity({ id: 'acme', headcountCurrent: 1000 });
     const original = person({ affiliations: [affiliation({ entityId: 'acme' })] });
     const snapshot = JSON.parse(JSON.stringify(original));
-    const result = estimateSizes([original], new Map([['acme', e]]), NOW);
+    const result = estimateSizes([original], new Map([['acme', e]]), NOW, FUNCTION_SHARES);
 
     expect(original).toEqual(snapshot);
     expect(result[0]).not.toBe(original);
@@ -229,7 +237,7 @@ describe('estimateSizes — function slices', () => {
       function: { value: fn, confidence: 0.9 },
       interval: { start: knownAt(2020, 1), end: currentEnd },
     });
-    return estimateSizes([person({ affiliations: [aff] })], entities, NOW)[0]!.affiliations[0]!;
+    return estimateSizes([person({ affiliations: [aff] })], entities, NOW, FUNCTION_SHARES)[0]!.affiliations[0]!;
   }
 
   it('sizes a function as a share of the company, not the whole company', () => {
@@ -284,7 +292,7 @@ describe('estimateSizes — function slices', () => {
       // Exactly ten years before NOW, so the aging factor is unambiguous.
       interval: { start: knownAt(2016, 1), end: knownAt(2016, 7) },
     });
-    const out = estimateSizes([person({ affiliations: [aff] })], entities, NOW)[0]!.affiliations[0]!;
+    const out = estimateSizes([person({ affiliations: [aff] })], entities, NOW, FUNCTION_SHARES)[0]!.affiliations[0]!;
     // Ten years of growth reversed, then the engineering share of that. The
     // order matters: sharing first and aging second would give a different
     // number, and the share is of the company as it was then.

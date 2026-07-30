@@ -1,4 +1,6 @@
-import type { Affiliation, Entity, EntityKind, Function_, Person, SizeBasis, YearMonth } from '../types.js';
+import type {
+  Affiliation, Entity, EntityKind, FunctionShares, Person, SizeBasis, YearMonth,
+} from '../types.js';
 import { endedYearsAgo } from '../interval.js';
 import { parentOf } from '../entities.js';
 
@@ -30,38 +32,18 @@ const NARROW_KINDS: ReadonlySet<EntityKind> = new Set<EntityKind>([
   'organization',
 ]);
 
-/**
- * Rough share of a company's headcount by function.
- *
- * A function is not a named team and must not be sized like one. "Global Markets
- * Technology, Mumbai" is order-100 people whatever the bank's size, so
- * `NAMED_UNIT_CEILING` fits it; engineering at an 1,800-person software company
- * is several hundred, and capping it at 120 would overstate the closeness of two
- * engineers as badly as using the full headcount understates it.
- *
- * These are priors, not measurements — hence `sizeBasis: 'kind_prior'` — and they
- * are deliberately coarse. Their job is only to put a function slice in the right
- * order of magnitude relative to the whole company. They sum to more than 1
- * because titles overlap functions and no company matches one profile; the model
- * needs a defensible fraction, not a partition.
- */
-export const FUNCTION_SHARES: Readonly<Record<Function_, number>> = {
-  engineering: 0.35,
-  sales: 0.2,
-  support: 0.12,
-  operations: 0.12,
-  marketing: 0.08,
-  data: 0.06,
-  finance: 0.05,
-  product: 0.05,
-  hr: 0.04,
-  design: 0.03,
-  legal: 0.02,
-  exec: 0.02,
-  // Deliberately 1: an unclassified function narrows nothing, so it must not be
-  // allowed to shrink the denominator and manufacture closeness.
-  other: 1,
-};
+// `company_function` is deliberately absent from NARROW_KINDS. A function is not
+// a named team and must not be sized like one: "Global Markets Technology,
+// Mumbai" is order-100 people whatever the bank's size, so NAMED_UNIT_CEILING
+// fits it, but engineering at an 1,800-person company is several hundred, and
+// capping it at 120 would overstate two engineers' closeness as badly as the full
+// headcount understates it. It is sized as a share of the parent instead.
+//
+// The shares are tunable priors living in `config/scoring.toml` under
+// `[entity.function_share]`, and reach this module as a required parameter. Not
+// defaulted: a fallback constant here would be a second source of truth that
+// silently wins whenever a caller forgets to pass the config, which is exactly
+// what moving them into the config file was meant to prevent.
 
 /**
  * Providers report today's headcount; scoring needs the size at the time of
@@ -87,6 +69,7 @@ function estimateAffiliationSize(
   affiliation: Affiliation,
   entities: Map<string, Entity>,
   now: YearMonth,
+  functionShares: FunctionShares,
 ): Affiliation {
   // A provider-supplied real size beats this heuristic; leave it alone.
   if (affiliation.sizeEst !== null) return affiliation;
@@ -123,7 +106,7 @@ function estimateAffiliationSize(
   if (isFunction) {
     // A share of the company, floored but never capped at NAMED_UNIT_CEILING:
     // engineering at a large company really is hundreds of people.
-    const share = FUNCTION_SHARES[affiliation.function?.value ?? 'other'];
+    const share = functionShares[affiliation.function?.value ?? 'other'];
     sizeEst = Math.max(MIN_HEADCOUNT, Math.round(aged * share));
   } else {
     sizeEst = narrow ? Math.min(aged, NAMED_UNIT_CEILING) : aged;
@@ -140,9 +123,16 @@ function estimateAffiliationSize(
  * input `people` array, its `Person` objects, and their `affiliations` are
  * never mutated.
  */
-export function estimateSizes(people: Person[], entities: Map<string, Entity>, now: YearMonth): Person[] {
+export function estimateSizes(
+  people: Person[],
+  entities: Map<string, Entity>,
+  now: YearMonth,
+  functionShares: FunctionShares,
+): Person[] {
   return people.map((person) => ({
     ...person,
-    affiliations: person.affiliations.map((affiliation) => estimateAffiliationSize(affiliation, entities, now)),
+    affiliations: person.affiliations.map((affiliation) =>
+      estimateAffiliationSize(affiliation, entities, now, functionShares),
+    ),
   }));
 }

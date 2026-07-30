@@ -180,7 +180,7 @@ export async function lookup(
   });
 
   const entityMap = new Map<string, Entity>(rosterNorm.entities.map((e) => [e.id, e]));
-  const externals = estimateSizes(mergePeople([deep, shallow]), entityMap, deps.now);
+  const externals = estimateSizes(mergePeople([deep, shallow]), entityMap, deps.now, deps.functionShares);
 
   const target = externals.find((p) => p.linkedinSlug === targetSlug);
   if (!target) {

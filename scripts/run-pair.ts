@@ -222,8 +222,8 @@ function solve(colleagues: Person[], headcount: number): {
     aliases: [],
   };
   const entityMap = new Map<string, Entity>([[entity.id, entity]]);
-  const internal = estimateSizes(ourNorm.people, entityMap, now);
-  const externals = estimateSizes([target!, ...colleagues], entityMap, now);
+  const internal = estimateSizes(ourNorm.people, entityMap, now, cfg.entity.functionShare);
+  const externals = estimateSizes([target!, ...colleagues], entityMap, now, cfg.entity.functionShare);
   const targetSized = externals.find((p) => p.linkedinSlug === targetSlug)!;
 
   const paths = buildPaths({

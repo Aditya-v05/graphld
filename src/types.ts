@@ -3,6 +3,12 @@ export type Function_ =
   | 'finance' | 'legal' | 'operations' | 'hr' | 'data' | 'support'
   | 'exec' | 'other';
 
+/**
+ * Share of a company's headcount by function, used to size a `company_function`
+ * slice. Tunable in `config/scoring.toml` under `[entity.function_share]`.
+ */
+export type FunctionShares = Readonly<Record<Function_, number>>;
+
 export const FUNCTIONS: readonly Function_[] = [
   'sales', 'marketing', 'engineering', 'product', 'design',
   'finance', 'legal', 'operations', 'hr', 'data', 'support', 'exec', 'other',

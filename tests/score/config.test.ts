@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { ENTITY_KINDS } from '../../src/types.js';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ENTITY_KINDS, FUNCTIONS } from '../../src/types.js';
 import {
   loadScoringConfig,
   bucketFactor,
@@ -8,6 +11,25 @@ import {
 } from '../../src/score/config.js';
 
 const cfg = loadScoringConfig();
+
+const SHIPPED = readFileSync('config/scoring.toml', 'utf8');
+
+/**
+ * Load a mutated copy of the shipped config. Mutating the real file text rather
+ * than hand-writing a minimal one keeps these tests honest: a schema that only
+ * ever sees a fixture cannot catch a table the shipped file has drifted away
+ * from.
+ */
+function writeAndLoad(mutate: (raw: string) => string): ReturnType<typeof loadScoringConfig> {
+  const dir = mkdtempSync(join(tmpdir(), 'graphld-cfg-'));
+  try {
+    const path = join(dir, 'scoring.toml');
+    writeFileSync(path, mutate(SHIPPED));
+    return loadScoringConfig(path);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 describe('loadScoringConfig', () => {
   it('loads with a non-empty version string, recorded on every prediction', () => {
@@ -134,5 +156,39 @@ describe('gapFactor', () => {
     for (const size of [20, 100, 5000]) {
       expect(gapFactor(null, size, cfg)).toBeLessThan(gapFactor(0, size, cfg));
     }
+  });
+});
+
+describe('function shares', () => {
+  it('supplies a share for every function in the taxonomy', () => {
+    // A missing entry would not fail loudly — it would size that function's
+    // slice as `undefined`, and the arithmetic would silently produce NaN.
+    const cfg = loadScoringConfig();
+    for (const fn of FUNCTIONS) {
+      expect(typeof cfg.entity.functionShare[fn]).toBe('number');
+    }
+  });
+
+  it('keeps `other` at 1 so an unclassified function narrows nothing', () => {
+    // Anything below 1 would let a failure to classify a title shrink the
+    // denominator and manufacture closeness out of ignorance.
+    expect(loadScoringConfig().entity.functionShare.other).toBe(1);
+  });
+
+  it('rejects a share outside (0, 1]', () => {
+    // Zero would peg every slice of that function at the MIN_HEADCOUNT floor
+    // whatever the company's size, which is fabricated closeness, not small.
+    expect(() => writeAndLoad((raw) => raw.replace('engineering = 0.35', 'engineering = 0'))).toThrow();
+    expect(() => writeAndLoad((raw) => raw.replace('engineering = 0.35', 'engineering = 1.5'))).toThrow();
+  });
+
+  it('rejects an unknown function name in the table', () => {
+    expect(() =>
+      writeAndLoad((raw) => raw.replace('engineering = 0.35', 'engineering = 0.35\nwizardry = 0.1')),
+    ).toThrow();
+  });
+
+  it('rejects a table missing a function', () => {
+    expect(() => writeAndLoad((raw) => raw.replace('engineering = 0.35\n', ''))).toThrow();
   });
 });

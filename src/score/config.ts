@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { parse } from 'smol-toml';
 import { z } from 'zod';
-import type { EntityKind, Function_ } from '../types.js';
+import type { EntityKind, Function_, FunctionShares } from '../types.js';
 import { FUNCTIONS } from '../types.js';
 
 const FUNCTION_VALUES = [...FUNCTIONS] as [Function_, ...Function_[]];
@@ -26,6 +26,13 @@ const GapRowSchema = z
     untimed: z.number().min(0).max(1),
   })
   .strict();
+
+/**
+ * A function's share of headcount: a fraction, and never zero — a zero share
+ * would size every slice of that function at the MIN_HEADCOUNT floor regardless
+ * of the company, which is a fabricated closeness rather than a small one.
+ */
+const FunctionShare = z.number().positive().max(1);
 
 const RawConfigSchema = z.object({
   version: z.string().min(1),
@@ -62,6 +69,26 @@ const RawConfigSchema = z.object({
           adjacent: z.number().positive(),
           distant: z.number().positive(),
           unknown: z.number().positive(),
+        })
+        .strict(),
+      // Every function needs a share, and `.strict()` rejects any key that is
+      // not one: a missing entry would silently size that function's slice as
+      // the whole company, and a stray one would never be read.
+      function_share: z
+        .object({
+          sales: FunctionShare,
+          marketing: FunctionShare,
+          engineering: FunctionShare,
+          product: FunctionShare,
+          design: FunctionShare,
+          finance: FunctionShare,
+          legal: FunctionShare,
+          operations: FunctionShare,
+          hr: FunctionShare,
+          data: FunctionShare,
+          support: FunctionShare,
+          exec: FunctionShare,
+          other: FunctionShare,
         })
         .strict(),
       seniority: z
@@ -155,6 +182,7 @@ export interface ScoringConfig {
     size: BucketedFactor & { unknown: number };
     duration: BucketedFactor;
     function: { same: number; adjacent: number; distant: number; unknown: number };
+    functionShare: FunctionShares;
     seniority: {
       mgrReport: number;
       sameTier: number;
@@ -216,6 +244,7 @@ export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
       size: { ...raw.entity.size },
       duration: { ...raw.entity.duration },
       function: raw.entity.function,
+      functionShare: raw.entity.function_share,
       seniority: {
         mgrReport: raw.entity.seniority.mgr_report,
         sameTier: raw.entity.seniority.same_tier,

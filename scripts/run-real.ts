@@ -90,8 +90,8 @@ const entity: Entity = {
 };
 
 const entityMap = new Map<string, Entity>([[entity.id, entity]]);
-const internal: Person[] = estimateSizes(ourNorm.people, entityMap, now);
-const externals: Person[] = estimateSizes(targetNorm.people, entityMap, now);
+const internal: Person[] = estimateSizes(ourNorm.people, entityMap, now, cfg.entity.functionShare);
+const externals: Person[] = estimateSizes(targetNorm.people, entityMap, now, cfg.entity.functionShare);
 const targetSized = externals.find((p) => p.linkedinSlug === targetSlug)!;
 
 lap(`building paths — ${internal.length} of ours x ${externals.length} of theirs`);

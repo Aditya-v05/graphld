@@ -79,6 +79,39 @@ adjacent = 1.1
 distant  = 0.75
 unknown  = 0.9
 
+# Rough share of a company's headcount by function, used to size a
+# `company_function` slice: two engineers at an 1,800-person firm were two of
+# that firm's engineers, not two of 1,800 people.
+#
+# These are priors, not measurements — a slice sized from them is marked
+# `kind_prior` — and deliberately coarse. Their only job is to put a function in
+# the right order of magnitude relative to the whole company. They sum to more
+# than 1 because titles overlap functions and no company matches one profile; the
+# model needs a defensible fraction, not a partition.
+#
+# Unlike a named team, a function is NOT capped at NAMED_UNIT_CEILING: engineering
+# at a large company genuinely is several hundred people, and capping it at 120
+# would overstate two engineers' closeness as badly as the full headcount
+# understates it.
+#
+# `other` must stay 1. An unclassified function narrows nothing, and anything
+# below 1 would let a failure to classify a title shrink the denominator and
+# manufacture closeness.
+[entity.function_share]
+engineering = 0.35
+sales       = 0.20
+support     = 0.12
+operations  = 0.12
+marketing   = 0.08
+data        = 0.06
+finance     = 0.05
+product     = 0.05
+hr          = 0.04
+design      = 0.03
+legal       = 0.02
+exec        = 0.02
+other       = 1.0
+
 [entity.seniority]
 # `mgr_report` is the shape a real manager/report pair has: one tier apart
 # in the same function. `two_tiers_apart` is not in the design table; it is
