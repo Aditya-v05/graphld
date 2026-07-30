@@ -2473,13 +2473,28 @@ const CHALLENGE_MARKERS_WEAK = [
   'attention required',
 ];
 
-function parsesAsJson(body: string): boolean {
+/**
+ * Is this body plausibly a legitimate API data response?
+ *
+ * A real Apollo or HarvestAPI response is a structured object or array carrying no
+ * markup. Everything else — unparseable, markup-bearing, or a bare top-level scalar
+ * — is not data, so an ambiguous English phrase found inside it should be trusted
+ * as a challenge indicator rather than excused as profile content.
+ *
+ * Stating it as one question matters: the first attempt at this asked only whether
+ * the body parsed, which excused `"just a moment"` as a bare quoted JSON string
+ * because a top-level scalar is valid JSON. Shape, not parseability, is the signal.
+ */
+function looksLikeDataResponse(body: string): boolean {
+  let parsed: unknown;
   try {
-    JSON.parse(body);
-    return true;
+    parsed = JSON.parse(body);
   } catch {
     return false;
   }
+  if (HTML_ANYWHERE.test(body)) return false;
+  // A bare scalar is an anomalous shape for these providers, whatever it contains.
+  return typeof parsed === 'object' && parsed !== null;
 }
 
 export function classifyResponse(opts: {
@@ -2512,9 +2527,8 @@ export function classifyResponse(opts: {
   // failure this function exists to prevent, merely relocated.
   if (CHALLENGE_MARKERS_STRONG.some((m) => lower.includes(m))) return 'auth';
 
-  // Ambiguous phrases count only when the body looks like a page rather than
-  // data: unparseable, or carrying HTML markup.
-  if (!parsesAsJson(opts.body) || HTML_ANYWHERE.test(opts.body)) {
+  // Ambiguous phrases count only when the body is not a legitimate data response.
+  if (!looksLikeDataResponse(opts.body)) {
     if (CHALLENGE_MARKERS_WEAK.some((m) => lower.slice(0, 4000).includes(m))) return 'auth';
   }
 
