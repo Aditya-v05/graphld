@@ -36,9 +36,17 @@ export function parseEndpoint(raw: unknown): Endpoint {
   if (typeof raw === 'object') {
     const o = raw as Record<string, unknown>;
     const y = typeof o['year'] === 'number' ? o['year'] : undefined;
-    if (y === undefined) return unknownEndpoint;
-    const m = typeof o['month'] === 'number' ? o['month'] : null;
-    return fromParts(y, m);
+    if (y !== undefined) {
+      const m = typeof o['month'] === 'number' ? o['month'] : null;
+      return fromParts(y, m);
+    }
+    // HarvestAPI expresses an ongoing role as `endDate: { text: 'Present' }` —
+    // an object carrying no year at all. Returning unknown here would mean no
+    // affiliation is ever recognised as current, which silently disables the
+    // present-day colleague edge and with it every two-hop path. So fall through
+    // to the string parser, which already maps 'Present' to a current endpoint.
+    if (typeof o['text'] === 'string') return parseEndpoint(o['text']);
+    return unknownEndpoint;
   }
 
   if (typeof raw === 'number') return fromParts(raw);

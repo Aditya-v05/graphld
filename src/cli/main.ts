@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
 import { loadAppConfig, requireEnv } from '../config.js';
 import { loadScoringConfig } from '../score/config.js';
 import { loadAliases } from '../entities.js';
@@ -12,6 +13,26 @@ import { indexCompany, type IndexDeps } from '../pipeline/index-company.js';
 import { lookup } from '../pipeline/lookup.js';
 import { loadEvalCases, evaluateCase, renderEvalReport } from './eval.js';
 import { AuthExpiredError } from '../providers/errors.js';
+
+/**
+ * Load `.env` into the process environment, using Node's built-in loader rather
+ * than a dependency. Absent is fine — `help` must work with no credentials, and
+ * `requireEnv` produces a readable message for anything genuinely missing.
+ * Values already set in the real environment win, so CI and one-off overrides
+ * are not clobbered by a stale local file.
+ */
+function loadDotEnv(path = '.env'): void {
+  if (!existsSync(path)) return;
+  const before = new Set(Object.keys(process.env));
+  process.loadEnvFile(path);
+  // process.loadEnvFile overwrites; restore anything that was already set.
+  for (const key of before) {
+    const original = originalEnv.get(key);
+    if (original !== undefined) process.env[key] = original;
+  }
+}
+
+const originalEnv = new Map(Object.entries(process.env) as Array<[string, string]>);
 
 const USAGE = `graphld
 
@@ -56,6 +77,7 @@ function loadMergedAliases(): Record<string, string> {
 }
 
 async function main(): Promise<void> {
+  loadDotEnv();
   const command = process.argv[2];
 
   // `help` needs no credentials and no config file at all — it must work

@@ -107,3 +107,35 @@ describe('parseYearRange', () => {
     expect(parseYearRange('no dates here')).toEqual({ start: { kind: 'unknown' }, end: { kind: 'unknown' } });
   });
 });
+
+describe('parseEndpoint — HarvestAPI object shapes, confirmed from a live probe', () => {
+  it('reads a year-bearing object and ignores its text field', () => {
+    expect(parseEndpoint({ year: 2000, text: '2000' })).toEqual({
+      kind: 'known', at: { year: 2000 },
+    });
+    expect(parseEndpoint({ year: 2018, month: 3, text: 'Mar 2018' })).toEqual({
+      kind: 'known', at: { year: 2018, month: 3 },
+    });
+  });
+
+  it('reads an ongoing role expressed as { text: Present } with no year', () => {
+    // Harvest's real shape for a current position. Returning unknown here would
+    // mean no affiliation is ever current, which disables the colleague edge and
+    // every two-hop path along with it.
+    expect(parseEndpoint({ text: 'Present' })).toEqual({ kind: 'current' });
+    expect(parseEndpoint({ text: 'present' })).toEqual({ kind: 'current' });
+  });
+
+  it('reads a date carried only in the text field', () => {
+    expect(parseEndpoint({ text: 'Mar 2020' })).toEqual({
+      kind: 'known', at: { year: 2020, month: 3 },
+    });
+    expect(parseEndpoint({ text: '2016' })).toEqual({ kind: 'known', at: { year: 2016 } });
+  });
+
+  it('still returns unknown for an object with neither year nor usable text', () => {
+    expect(parseEndpoint({ text: 'sometime' })).toEqual({ kind: 'unknown' });
+    expect(parseEndpoint({ nope: true })).toEqual({ kind: 'unknown' });
+    expect(parseEndpoint({})).toEqual({ kind: 'unknown' });
+  });
+});

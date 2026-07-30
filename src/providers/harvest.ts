@@ -7,6 +7,14 @@ const APIFY = 'https://api.apify.com/v2';
 export const ACTOR_COMPANY_EMPLOYEES = 'harvestapi~linkedin-company-employees';
 export const ACTOR_PROFILE_SCRAPER = 'harvestapi~linkedin-profile-scraper';
 
+/**
+ * The actor validates this against an exact allow-list, and the permitted values
+ * embed their own pricing. Verified live: any other string returns HTTP 400 naming
+ * the two accepted ones. graphld never reads an email, so the no-email tier is both
+ * the cheaper option and the correct one.
+ */
+export const PROFILE_MODE_NO_EMAIL = 'Profile details no email ($4 per 1k)';
+
 const TERMINAL_FAILURES = new Set(['FAILED', 'ABORTED', 'TIMED-OUT', 'TIMING-OUT']);
 
 export class HarvestClient {
@@ -127,14 +135,19 @@ export class HarvestClient {
   /**
    * Deep profiles. Urls are deduplicated and sorted so that the same set in a
    * different order is a cache hit rather than a second paid run.
-   * `queries` is the expected input key — confirm in Task 8.
+   *
+   * `profileScraperMode` is validated by the actor against an exact allow-list, and
+   * the accepted values embed their own pricing. Confirmed live: an invented value
+   * returns HTTP 400 naming the two permitted strings. We take the no-email tier —
+   * graphld never reads an email address, so paying 2.5x for one would buy a field
+   * we deliberately do not want.
    */
   async profiles(urls: string[]): Promise<unknown[]> {
     const unique = [...new Set(urls)].sort();
     if (unique.length === 0) return [];
     return this.runActor(
       ACTOR_PROFILE_SCRAPER,
-      { queries: unique, profileScraperMode: 'Full' },
+      { queries: unique, profileScraperMode: PROFILE_MODE_NO_EMAIL },
       `${unique.length} profiles`,
     );
   }
