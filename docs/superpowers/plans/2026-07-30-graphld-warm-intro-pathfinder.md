@@ -1948,6 +1948,25 @@ describe('canonicalSlug', () => {
     expect(canonicalSlug('https://evil.com/redirect?to=linkedin.com/in/jane')).toBeNull();
   });
 
+  it('rejects linkedin.com appearing as a path segment under another host', () => {
+    // A substring match accepts these; only real host parsing rejects them.
+    expect(canonicalSlug('https://example.com/linkedin.com/in/jane')).toBeNull();
+    expect(canonicalSlug('https://evil.com//linkedin.com/in/jane')).toBeNull();
+  });
+
+  it('rejects a profile url embedded in a query parameter', () => {
+    expect(canonicalSlug('https://example.com/track?redirect=https://linkedin.com/in/jane'))
+      .toBeNull();
+  });
+
+  it('accepts a userinfo prefix on the real host', () => {
+    expect(canonicalSlug('https://user@linkedin.com/in/jane')).toBe('jane');
+  });
+
+  it('accepts a protocol-relative url', () => {
+    expect(canonicalSlug('//linkedin.com/in/jane')).toBe('jane');
+  });
+
   it('handles a locale subdomain', () => {
     expect(canonicalSlug('https://in.linkedin.com/in/jane-doe-8a1')).toBe('jane-doe-8a1');
     expect(canonicalSlug('https://uk.linkedin.com/in/jane-doe-8a1/')).toBe('jane-doe-8a1');
@@ -2061,19 +2080,14 @@ export interface IdentityKey {
 }
 
 /**
- * Matches the `/in/<slug>` portion of a LinkedIn profile URL.
+ * Slug path within a LinkedIn profile URL, applied to a parsed pathname only.
  *
- * The leading `(?:^|[./])` accepts three real shapes: a bare `linkedin.com/...`
- * at the start of the string, a subdomain form where a `.` precedes the host
- * (`www.linkedin.com`, `in.linkedin.com`), and a scheme-prefixed form with no
- * subdomain (`https://linkedin.com/...`), where the preceding character is the
- * `/` of `//`. Requiring one of those three prevents a lookalike host such as
- * `mylinkedin.com` from matching.
- *
- * `;` is excluded from the slug so legacy matrix parameters
- * (`/in/jsmith;jsessionid=...`) do not become part of the identity.
+ * `;` is excluded so legacy matrix parameters (`/in/jsmith;jsessionid=...`) do
+ * not become part of the identity.
  */
-const PROFILE_PATH = /(?:^|[./])linkedin\.com\/in\/([^/?#;]+)/i;
+const SLUG_PATH = /^\/in\/([^/;]+)/;
+
+const LINKEDIN_HOST = 'linkedin.com';
 
 /**
  * Reduce any LinkedIn profile URL shape to its `/in/<slug>` component,
@@ -2082,15 +2096,43 @@ const PROFILE_PATH = /(?:^|[./])linkedin\.com\/in\/([^/?#;]+)/i;
  */
 export function canonicalSlug(url: string | null | undefined): string | null {
   if (!url) return null;
-  const m = PROFILE_PATH.exec(url.trim());
-  if (!m || !m[1]) return null;
+  const raw = url.trim();
+  if (raw === '') return null;
+
+  // Parse the host rather than pattern-matching a substring. A regex that looks
+  // for "linkedin.com/in/<slug>" anywhere in the string also accepts
+  // "example.com/linkedin.com/in/jane" and
+  // "example.com/track?redirect=https://linkedin.com/in/jane", which would let an
+  // attacker-controlled or merely malformed URL become a person's canonical
+  // identity and merge two unrelated records.
+  const withScheme = raw.startsWith('//')
+    ? `https:${raw}`
+    : raw.includes('://')
+      ? raw
+      : `https://${raw}`;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  // Exact host, or a locale subdomain such as in./uk./www. Anything else — a
+  // lookalike like mylinkedin.com, or linkedin.com.evil.com — is rejected.
+  if (host !== LINKEDIN_HOST && !host.endsWith(`.${LINKEDIN_HOST}`)) return null;
+
+  const m = SLUG_PATH.exec(parsed.pathname);
+  if (!m?.[1]) return null;
+
   let slug = m[1];
   try {
     slug = decodeURIComponent(slug);
   } catch {
     // Malformed escape: keep the raw slug rather than dropping the person.
   }
-  slug = slug.toLowerCase().replace(/\/+$/, '').trim();
+  slug = slug.toLowerCase().trim();
   return slug.length > 0 ? slug : null;
 }
 
