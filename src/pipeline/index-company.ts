@@ -215,7 +215,16 @@ export async function indexCompany(
     for (const [id, e] of applyApolloCounts(fromPages, counts)) {
       const existing = entityMap.get(id);
       // The page is the authority on headcount; keep anything else Apollo knew.
-      entityMap.set(id, existing === undefined ? e : { ...existing, headcountCurrent: e.headcountCurrent });
+      entityMap.set(
+        id,
+        existing === undefined
+          ? e
+          : {
+              ...existing,
+              headcountCurrent: e.headcountCurrent,
+              functionShares: e.functionShares ?? existing.functionShares ?? null,
+            },
+      );
     }
   } catch {
     // A company page that will not resolve leaves size unknown, which scoring

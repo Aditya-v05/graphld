@@ -103,6 +103,16 @@ export type ArtifactKind = 'patent' | 'publication' | 'project';
 export type SizeBasis = 'provider' | 'title_cohort' | 'kind_prior' | 'headcount_aged';
 
 export interface Entity {
+  /**
+   * The company's measured function distribution, when its LinkedIn page supplied
+   * one — shares over the whole company, keyed by our taxonomy. Partial: a function
+   * the company has nobody in is absent rather than zero.
+   *
+   * Preferred over the configured priors in `[entity.function_share]`, which exist
+   * only as a fallback. Real distributions vary far too widely to approximate with
+   * one number: engineering measured 15% at Deel and 54% at Layerup.
+   */
+  functionShares?: Partial<Record<Function_, number>> | null;
   id: string;
   kind: EntityKind;
   name: string;

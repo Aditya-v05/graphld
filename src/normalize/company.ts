@@ -1,6 +1,109 @@
 import type { AliasMap } from '../entities.js';
 import { resolveEntityId } from '../entities.js';
-import type { Entity } from '../types.js';
+import type { Entity, Function_ } from '../types.js';
+
+/**
+ * LinkedIn's own "Current Function" vocabulary mapped onto our taxonomy.
+ *
+ * Collected exhaustively across 20 companies — 24 distinct values, all of them
+ * below. Nothing is guessed at: an unmapped value would silently vanish from the
+ * denominator and inflate every other function's share.
+ *
+ * Notable joins, and why:
+ *  - `Information Technology` and `Quality Assurance` join engineering. LinkedIn
+ *    splits them out, but for "would these two have worked together" they are the
+ *    same building.
+ *  - `Business Development` joins sales, which is what it is at this scale.
+ *  - `Research` joins data. LinkedIn has no data function at all, so data people
+ *    appear under Engineering, IT or Research; this recovers part of that.
+ *  - `Accounting` joins finance; `Administrative` and `Program and Project
+ *    Management` join operations; `Media and Communication` joins marketing.
+ *  - `Consulting`, `Education`, `Community and Social Services`, `Real Estate`,
+ *    `Military and Protective Services` and `Entrepreneurship` map to `other`.
+ *    They are real people who belong in the denominator but do not correspond to
+ *    any function we score on.
+ */
+const LINKEDIN_FUNCTION_MAP: ReadonlyMap<string, Function_> = new Map([
+  ['engineering', 'engineering'],
+  ['information technology', 'engineering'],
+  ['quality assurance', 'engineering'],
+  ['sales', 'sales'],
+  ['business development', 'sales'],
+  ['marketing', 'marketing'],
+  ['media and communication', 'marketing'],
+  ['product management', 'product'],
+  ['arts and design', 'design'],
+  ['finance', 'finance'],
+  ['accounting', 'finance'],
+  ['legal', 'legal'],
+  ['operations', 'operations'],
+  ['administrative', 'operations'],
+  ['program and project management', 'operations'],
+  ['human resources', 'hr'],
+  ['research', 'data'],
+  ['customer success and support', 'support'],
+  ['support', 'support'],
+  ['consulting', 'other'],
+  ['education', 'other'],
+  ['community and social services', 'other'],
+  ['real estate', 'other'],
+  ['military and protective services', 'other'],
+  ['entrepreneurship', 'other'],
+]);
+
+/**
+ * The company's real function distribution, from the `peopleStats` block on its
+ * LinkedIn page — measured, per company, instead of one invented prior.
+ *
+ * This closes a genuine blind spot: the data was already being fetched and thrown
+ * away. Present for 20 of 20 companies tested, and the variance is far too wide for
+ * a single prior to stand in for — engineering runs from 15% at Deel to 54% at
+ * Layerup, against a hardcoded guess of 35%. Because the guess sat above the median
+ * of ~24%, engineering slices were being made too large at most companies, which
+ * inflated the denominator and pushed same-function scores down.
+ *
+ * Shares are normalised over the group's own total rather than over headcount. The
+ * counts are associated-member counts and carry the same alumni inflation as
+ * `employeeCount`, but a ratio is immune to that as long as inflation is not
+ * function-specific.
+ *
+ * Returns null when the block is absent or empty, and the caller falls back to the
+ * configured priors. `other` is deliberately excluded from the result: it is a
+ * catch-all whose members belong in the denominator but which is never scored as a
+ * shared function.
+ */
+export function functionSharesFrom(raw: unknown): Partial<Record<Function_, number>> | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const stats = (raw as Record<string, unknown>)['peopleStats'];
+  if (!Array.isArray(stats)) return null;
+
+  const group = stats.find((g) => {
+    const t = (g !== null && typeof g === 'object' ? (g as Record<string, unknown>)['statTitle'] : null);
+    return typeof t === 'string' && t.toLowerCase().includes('function');
+  });
+  if (group === undefined || group === null || typeof group !== 'object') return null;
+  const values = (group as Record<string, unknown>)['values'];
+  if (!Array.isArray(values)) return null;
+
+  const counts = new Map<Function_, number>();
+  let total = 0;
+  for (const v of values) {
+    if (v === null || typeof v !== 'object') continue;
+    const o = v as Record<string, unknown>;
+    const title = typeof o['title'] === 'string' ? o['title'].trim().toLowerCase() : null;
+    const n = typeof o['count'] === 'number' && Number.isFinite(o['count']) ? o['count'] : 0;
+    if (title === null || n <= 0) continue;
+    total += n;
+    const fn = LINKEDIN_FUNCTION_MAP.get(title);
+    if (fn === undefined || fn === 'other') continue;
+    counts.set(fn, (counts.get(fn) ?? 0) + n);
+  }
+  if (total <= 0 || counts.size === 0) return null;
+
+  const out: Partial<Record<Function_, number>> = {};
+  for (const [fn, n] of counts) out[fn] = n / total;
+  return out;
+}
 
 /** A LinkedIn company page, reduced to the two fields that drive scoring. */
 export interface CompanyDetails {
@@ -175,6 +278,7 @@ export function companyEntities(raws: unknown[], aliases: AliasMap): Map<string,
     const d = toCompanyDetails(raw);
     if (d === null) continue;
 
+    const shares = functionSharesFrom(raw);
     const ids: string[] = [];
     const label = d.name ?? d.slug ?? '';
     if (d.domain !== null) ids.push(resolveEntityId('company', { name: label, domain: d.domain }, aliases));
@@ -193,6 +297,7 @@ export function companyEntities(raws: unknown[], aliases: AliasMap): Map<string,
         headcountCurrent: d.headcount,
         parentEntityId: null,
         aliases: [],
+        functionShares: shares,
       });
     }
   }

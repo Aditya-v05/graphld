@@ -441,3 +441,68 @@ What remains genuinely unfixable by naming rules: a person who selects the real
 company page while not working there. Nothing in the pipeline verifies employment,
 and 20 of 1,161 `HackerRank` mentions carry no slug at all, meaning the name was
 typed freehand rather than chosen from LinkedIn's directory.
+
+
+---
+
+## Blind-spot audit: `peopleStats` carries the real function distribution
+
+A company page returns 30 fields; we read six. Auditing the rest found one that
+matters, and it was already being paid for and discarded.
+
+`peopleStats` is an array of stat groups, one of which is **`Current Function`** —
+the company's actual distribution of people across functions.
+
+HackerRank, verbatim (group total 2,248):
+
+```
+Engineering             1000        Marketing                  82
+Education                234        Sales                      78
+Operations               178        Human Resources            60
+Information Technology   149        Research                   40
+Arts and Design          126        Finance                    30
+Business Development      89        Product Management         18
+```
+
+**Present for 20 of 20 companies tested.** The measured engineering share across
+those 20 runs from **15% (Deel) to 54% (Layerup)**, against the single invented
+prior of 35% that `[entity.function_share]` used for every company. No one number
+covers that range.
+
+The 24-value LinkedIn vocabulary is mapped exhaustively onto our taxonomy in
+`LINKEDIN_FUNCTION_MAP` — nothing is left unmapped, because an unmapped value would
+vanish from the denominator and inflate every other share. `Information Technology`
+and `Quality Assurance` join engineering, `Business Development` joins sales,
+`Research` joins data (LinkedIn has no data function, so those people surface under
+Engineering, IT or Research), and `Consulting`, `Education`, `Real Estate` and the
+rest map to `other` — kept in the denominator, never scored as a shared function.
+
+Shares are normalised over the group's own total rather than over `employeeCount`.
+The counts carry the same alumni inflation, but a ratio is immune to it as long as
+the inflation is not function-specific.
+
+**Measured effect, and it goes both ways.** HackerRank is engineering-heavy at 51%,
+so its engineering slice grew from ~142 to ~207 people and Mohan Sundar's path fell
+from 0.82 to 0.70 — losing first place to Kandavel A's proven Teleport
+collaboration at 0.76. That is the correct direction: at a company where half the
+staff are engineers, "we were both engineers here" is weak information. At a
+sales-heavy company the same shared function is strong, and the prior could not
+express either.
+
+### Two bugs found only by checking a live score
+
+Both passed their unit tests.
+
+1. **The share was read off the wrong entity.** A function slice's id is
+   `company_function:<parent>|engineering`, so `entities.get(affiliation.entityId)`
+   returns the slice, not the company that carries the distribution. The prior was
+   silently used instead. Now resolved through the parent, reusing the lookup that
+   already existed for headcount inheritance.
+2. **The merge dropped it.** Where Apollo had also discovered a company, the entity
+   merge kept `existing` and copied only `headcountCurrent`, discarding
+   `functionShares` — reinstating the prior for exactly the well-known companies
+   most likely to be in Apollo.
+
+The tests that missed both asserted at the extraction layer (`companyEntities`
+carries the shares — true) rather than at the layer where the value is consumed.
+The regression tests now run through `estimateSizes`.

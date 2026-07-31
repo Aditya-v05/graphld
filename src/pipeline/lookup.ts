@@ -269,7 +269,20 @@ export async function lookup(
 
       for (const [id, e] of applyApolloCounts(fromPages, counts)) {
         const existing = entityMap.get(id);
-        entityMap.set(id, existing === undefined ? e : { ...existing, headcountCurrent: e.headcountCurrent ?? existing.headcountCurrent });
+        // The page is authoritative for headcount AND for the measured function
+        // distribution; anything else Apollo knew is kept. Dropping functionShares
+        // here silently reinstated the invented prior for every company Apollo had
+        // also discovered.
+        entityMap.set(
+          id,
+          existing === undefined
+            ? e
+            : {
+                ...existing,
+                headcountCurrent: e.headcountCurrent ?? existing.headcountCurrent,
+                functionShares: e.functionShares ?? existing.functionShares ?? null,
+              },
+        );
       }
     } catch {
       // A page that will not resolve leaves size unknown, which scoring already

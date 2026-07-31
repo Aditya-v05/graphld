@@ -80,6 +80,12 @@ function estimateAffiliationSize(
   const narrow = hasNarrowCeiling(kind);
 
   let baseHeadcount = entity?.headcountCurrent ?? null;
+  // The parent company, resolved once and reused: it carries both the headcount a
+  // narrow affiliation inherits and the measured function distribution. A function
+  // slice's own entity id is `company_function:<parent>|<fn>`, so looking the shares
+  // up on `entity` finds nothing — that lookup returns the slice, not the company.
+  const parentId = entity?.parentEntityId ?? parentOf(affiliation.entityId);
+  const parentEntity = parentId === null ? undefined : entities.get(parentId);
 
   // Inherit the parent's headcount. The parent is resolved from the child's own
   // id rather than only from `entity.parentEntityId`, because a child entity
@@ -90,8 +96,7 @@ function estimateAffiliationSize(
   // scoring bucket, discarding the one term that makes a narrow group score like
   // the small group it was.
   if (baseHeadcount === null && (narrow || isFunction)) {
-    const parentId = entity?.parentEntityId ?? parentOf(affiliation.entityId);
-    if (parentId !== null) baseHeadcount = entities.get(parentId)?.headcountCurrent ?? null;
+    baseHeadcount = parentEntity?.headcountCurrent ?? null;
   }
 
   // Unresolvable size is genuine uncertainty; scoring treats it as such, so
@@ -115,7 +120,13 @@ function estimateAffiliationSize(
     // it should be strongest: a bigger denominator scores lower, so the function
     // edge came out weaker than the company edge at the tiniest, most
     // informative employers.
-    const share = functionShares[affiliation.function?.value ?? 'other'];
+    // The company's own measured distribution wins over the configured prior. The
+    // priors are a fallback for companies whose LinkedIn page carried no
+    // peopleStats block; real distributions are too variable to approximate with
+    // one number (engineering: 15% at Deel, 54% at Layerup, prior 35%).
+    const fn = affiliation.function?.value ?? 'other';
+    const measured = (parentEntity ?? entity)?.functionShares?.[fn];
+    const share = typeof measured === 'number' && measured > 0 ? measured : functionShares[fn];
     sizeEst = Math.min(aged, Math.max(MIN_HEADCOUNT, Math.round(aged * share)));
   } else {
     sizeEst = narrow ? Math.min(aged, NAMED_UNIT_CEILING) : aged;
