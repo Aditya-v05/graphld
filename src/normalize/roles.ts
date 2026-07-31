@@ -275,6 +275,31 @@ export function drainUnclassifiedTails(): string[] {
   return out;
 }
 
+/**
+ * Words that make a phrase a JOB rather than a team.
+ *
+ * A comma or parenthetical tail is usually a team — "Engineering Manager, Payments"
+ * — but not always. Nick Voll's Oracle title yielded the tail "Strategic
+ * Partnerships Lead", which the rules turned into a company_unit: an organisational
+ * unit that does not exist, invented from a continuation of his job title. A tail
+ * naming a rank is describing the person, not a group of them.
+ */
+const ROLE_NOUN =
+  /\b(lead|manager|mgr|director|head|chief|officer|president|vp|svp|evp|avp|engineer|developer|architect|analyst|scientist|specialist|consultant|associate|assistant|coordinator|administrator|executive|representative|rep|advisor|adviser|designer|researcher|technician|intern|trainee|apprentice|founder|partner|owner|principal|supervisor|strategist|recruiter|accountant|controller|counsel|nurse|physician|doctor|professor|teacher|writer|editor|producer|ambassador|evangelist|advocate|generalist|operator|planner|buyer|auditor|treasurer|actuary|paralegal)\b/i;
+
+/**
+ * True for a phrase that names a job rather than a group. Used to reject a tail
+ * before it becomes a unit, and to decide whether a whole bare title is naming a
+ * team.
+ */
+function namesAJob(phrase: string): boolean {
+  return ROLE_NOUN.test(phrase);
+}
+
+function matchesAnyFunctionRule(phrase: string): boolean {
+  return FUNCTION_RULES.some(([re]) => re.test(phrase));
+}
+
 function matchUnit(roleRaw: string): Narrower | null {
   const candidates: string[] = [];
 
@@ -298,12 +323,42 @@ function matchUnit(roleRaw: string): Narrower | null {
 
     const label = stripLocationSegments(cleaned);
     if (label) {
+      // A tail naming a rank is a continuation of the job title, not a team. Nick
+      // Voll's "Strategic Partnerships Lead" became a unit that does not exist.
+      if (namesAJob(label)) {
+        recordUnclassifiedTail(roleRaw);
+        continue;
+      }
       return { kind: 'company_unit', label, sizeHint: null, sizeBasis: 'kind_prior' };
     }
     // Non-empty tail that fully evaporated after filtering — shouldn't
     // happen given isLocationOnly above, but stay conservative rather than
     // assert a unit with an empty label.
     recordUnclassifiedTail(roleRaw);
+  }
+
+  // No comma and no parenthetical, and the whole title names neither a rank nor a
+  // recognised function — so it is naming something else, and at a company that
+  // something is a team or a discipline. Anya Singh's SpaceX title is literally
+  // "Automation and Controls", which produced no unit at all: her team was invisible,
+  // at a 20,508-person employer where the team is the only discriminating signal.
+  //
+  // Both guards are load-bearing. Requiring no rank keeps "Software Engineer" and
+  // "Founder" out. Requiring no function-rule match keeps a bare "Sales" or
+  // "Marketing" out, which would otherwise become a unit capped at
+  // NAMED_UNIT_CEILING instead of a function slice sized as a share of the company —
+  // and at a large employer that cap would understate the group by an order of
+  // magnitude, which inflates the score.
+  const whole = roleRaw.trim();
+  if (
+    whole !== '' &&
+    !whole.includes(',') &&
+    !whole.includes('(') &&
+    !namesAJob(whole) &&
+    !matchesAnyFunctionRule(whole) &&
+    !isLocationOnly(whole)
+  ) {
+    return { kind: 'company_unit', label: whole, sizeHint: null, sizeBasis: 'kind_prior' };
   }
 
   return null;
