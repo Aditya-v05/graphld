@@ -141,3 +141,34 @@ describe('estimateSizes uses the measured share, not the prior', () => {
     expect(sizeOf({ engineering: 0 })).toBe(Math.round(400 * PRIORS.engineering));
   });
 });
+
+describe('an unmapped function is safe, not silent', () => {
+  it('keeps unmapped people in the denominator', () => {
+    // The property an earlier comment got backwards. Kaiser Permanente's workforce
+    // is 49% "Healthcare Services"; if that dropped out of the denominator, every
+    // other share would roughly double. Counts are summed before the map is
+    // consulted, so anything unrecognised behaves exactly like `other`.
+    const s = functionSharesFrom({
+      peopleStats: [{ statTitle: 'Current Function', values: [
+        { title: 'Some Function LinkedIn Invented Yesterday', count: 50 },
+        { title: 'Engineering', count: 25 },
+        { title: 'Operations', count: 25 },
+      ] }],
+    })!;
+    expect(s.engineering).toBeCloseTo(0.25, 4);
+    expect(Object.values(s).reduce((a, b) => a + b, 0)).toBeCloseTo(0.5, 4);
+  });
+
+  it('maps purchasing to operations and healthcare services to other', () => {
+    const s = functionSharesFrom({
+      peopleStats: [{ statTitle: 'Current Function', values: [
+        { title: 'Purchasing', count: 10 },
+        { title: 'Healthcare Services', count: 40 },
+        { title: 'Operations', count: 10 },
+        { title: 'Engineering', count: 40 },
+      ] }],
+    })!;
+    expect(s.operations).toBeCloseTo(0.2, 4); // purchasing 10 + operations 10, over 100
+    expect(s.engineering).toBeCloseTo(0.4, 4);
+  });
+});

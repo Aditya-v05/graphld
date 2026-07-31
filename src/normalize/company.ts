@@ -5,9 +5,21 @@ import type { Entity, Function_, Person } from '../types.js';
 /**
  * LinkedIn's own "Current Function" vocabulary mapped onto our taxonomy.
  *
- * Collected exhaustively across 20 companies — 24 distinct values, all of them
- * below. Nothing is guessed at: an unmapped value would silently vanish from the
- * denominator and inflate every other function's share.
+ * Collected across 20 tech companies (24 values) and checked against seven large
+ * non-tech ones, where SAP, Siemens and HSBC came back 0% unmapped.
+ *
+ * An unmapped value is SAFE rather than silent: `functionSharesFrom` adds every
+ * count to the total before consulting this map, so anything unrecognised behaves
+ * exactly like `other` — it stays in the denominator and simply gets no share of its
+ * own. An earlier version of this comment claimed the opposite, that an unmapped
+ * value would vanish from the denominator and inflate the rest. That was wrong about
+ * this code, and the property is now pinned by a test.
+ *
+ * The consequence is a missing signal, not a wrong number. Healthcare is the real
+ * gap: `Healthcare Services` is 49% of Kaiser Permanente and 43% of Mayo Clinic, so
+ * two clinicians there share no function and fall back to the whole-company
+ * denominator. Mapping it to a function would not help — at half the company it
+ * discriminates nothing, which is precisely what `other` means here.
  *
  * Notable joins, and why:
  *  - `Information Technology` and `Quality Assurance` join engineering. LinkedIn
@@ -49,6 +61,11 @@ const LINKEDIN_FUNCTION_MAP: ReadonlyMap<string, Function_> = new Map([
   ['real estate', 'other'],
   ['military and protective services', 'other'],
   ['entrepreneurship', 'other'],
+  // Procurement is operations. 3,935 people across the non-tech sample.
+  ['purchasing', 'operations'],
+  // Explicit rather than falling through: 111,148 people across the sample, and at
+  // roughly half of a hospital system's workforce it is not a discriminating slice.
+  ['healthcare services', 'other'],
 ]);
 
 /**
