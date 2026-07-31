@@ -12,7 +12,7 @@
  * Everything that can overlap does: both profiles arrive in one actor run, then
  * both employee rosters are fetched concurrently.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { loadAppConfig, requireEnv } from '../src/config.js';
 import { loadScoringConfig } from '../src/score/config.js';
 import { loadAliases, normalizeEntityName } from '../src/entities.js';
@@ -30,9 +30,9 @@ import type { Entity, Person } from '../src/types.js';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
 
-const [ourProfile, targetProfile] = process.argv.slice(2);
-if (!ourProfile || !targetProfile) {
-  console.error('usage: npx tsx scripts/run-pair.ts <our-profile-url> <target-profile-url>');
+const [ourProfile, ...targetProfiles] = process.argv.slice(2);
+if (!ourProfile || targetProfiles.length === 0) {
+  console.error('usage: npx tsx scripts/run-pair.ts <our-profile-url> <target-profile-url> [more targets...]');
   process.exit(2);
 }
 
@@ -58,6 +58,46 @@ const llm = new LlmClient({
   endpoint: app.azure.endpoint, apiVersion: app.azure.apiVersion,
 });
 const aliases = { ...loadAliases('data/org-aliases.json'), ...loadAliases('data/school-aliases.json') };
+
+/**
+ * Curated name -> domain overrides, consulted before Apollo's company-name
+ * search. See data/company-domains.json for why this exists: Apollo's name
+ * search cannot find Brex or ServiceNow, and without a domain there is no
+ * headcount, and without a headcount the size factor goes neutral and inflates
+ * every shared-employer edge at a large company.
+ */
+const domainOverrides: Record<string, string> = Object.fromEntries(
+  Object.entries(
+    JSON.parse(readFileSync('data/company-domains.json', 'utf8')) as Record<string, unknown>,
+  )
+    .filter(([k, v]) => !k.startsWith('_') && typeof v === 'string')
+    .map(([k, v]) => [normalizeEntityName(k), v as string]),
+);
+
+/**
+ * Employees at a company, from a domain-keyed Apollo people search.
+ *
+ * `estimated_num_employees` is preferred but frequently absent — it lives on a
+ * person's `organization` object, which brex.com's results do not carry at all.
+ * `pagination.total_entries` is the fallback: it counts Apollo's records rather
+ * than current staff, so it runs high (2,431 records against an estimated 1,800
+ * for Ramco; 12 against 7 for Huntd). That bias is the safe direction — a larger
+ * denominator scores an overlap lower, so the fallback errs toward caution
+ * rather than toward manufactured closeness.
+ */
+async function headcountForDomain(domain: string): Promise<number | null> {
+  const raw = (await apollo.search(
+    peopleSearchBody({ domain, page: 1 }),
+    `headcount ${domain}`,
+  )) as Record<string, unknown>;
+  const people = (raw['people'] ?? []) as Array<Record<string, unknown>>;
+  const org = (people[0]?.['organization'] ?? {}) as Record<string, unknown>;
+  const est = org['estimated_num_employees'];
+  if (typeof est === 'number' && est > 0) return est;
+  const pag = (raw['pagination'] ?? {}) as Record<string, unknown>;
+  const entries = pag['total_entries'];
+  return typeof entries === 'number' && entries > 0 ? entries : null;
+}
 const now = { year: 2026, month: 7 };
 const fetchedAt = new Date().toISOString();
 
@@ -82,10 +122,11 @@ function employerOf(profile: Record<string, unknown>): { url: string; name: stri
   return null;
 }
 
-// One actor run for both profiles: the ~15s actor startup dominates, so batching
-// beats running two concurrently.
-lap('scraping both profiles in one actor run');
-const profiles = await harvest.profiles([ourProfile, targetProfile]);
+// One actor run for every profile. The ~8-15s actor startup dominates and is paid
+// per run regardless of payload, so batching beats concurrency here: N urls in one
+// run costs one startup, N concurrent runs cost N.
+lap(`scraping ${1 + targetProfiles.length} profiles in one actor run`);
+const profiles = await harvest.profiles([ourProfile, ...targetProfiles]);
 
 const bySlug = new Map<string, Record<string, unknown>>();
 for (const p of profiles) {
@@ -95,27 +136,45 @@ for (const p of profiles) {
 }
 
 const ourSlug = canonicalSlug(ourProfile);
-const targetSlug = canonicalSlug(targetProfile);
-if (!ourSlug || !targetSlug) {
-  console.error('one of the inputs is not a LinkedIn profile url');
+if (!ourSlug) {
+  console.error(`not a LinkedIn profile url: ${ourProfile}`);
   process.exit(2);
 }
 
 const ourRec = bySlug.get(ourSlug);
-const targetRec = bySlug.get(targetSlug);
-if (!ourRec || !targetRec) {
-  console.error(`scrape did not return both profiles (got: ${[...bySlug.keys()].join(', ')})`);
+if (!ourRec) {
+  console.error(`scrape did not return our profile (got: ${[...bySlug.keys()].join(', ')})`);
   process.exit(1);
 }
 
 const ourEmployer = employerOf(ourRec);
-const targetEmployer = employerOf(targetRec);
-if (!ourEmployer || !targetEmployer) {
-  console.error('could not derive a company page url from one of the profiles');
+if (!ourEmployer) {
+  console.error('could not derive a company page url from our profile');
   process.exit(1);
 }
 lap(`our side: ${ourEmployer.name} (${ourEmployer.url})`);
-lap(`target:   ${targetEmployer.name} (${targetEmployer.url})`);
+
+// A target the scrape did not return is reported and dropped, never silently
+// treated as "no path" — those are different claims.
+const targetRecs: Array<{ slug: string; rec: Record<string, unknown> }> = [];
+for (const url of targetProfiles) {
+  const slug = canonicalSlug(url);
+  if (!slug) {
+    console.log(`  ! not a LinkedIn profile url, skipping: ${url}`);
+    continue;
+  }
+  const r = bySlug.get(slug);
+  if (!r) {
+    console.log(`  ! scrape returned nothing for ${slug}, skipping`);
+    continue;
+  }
+  targetRecs.push({ slug, rec: r });
+}
+if (targetRecs.length === 0) {
+  console.error('no usable targets');
+  process.exit(1);
+}
+lap(`${targetRecs.length} target(s): ${targetRecs.map((t) => t.slug).join(', ')}`);
 
 /**
  * The target company's true headcount, from Apollo.
@@ -134,40 +193,37 @@ lap(`target:   ${targetEmployer.name} (${targetEmployer.url})`);
  * (2,431 records against 1,800 employees for Ramco).
  */
 async function headcountOf(name: string, companyUrl: string): Promise<number | null> {
+  const override = domainOverrides[normalizeEntityName(name)];
+  if (override) {
+    const hc = await headcountForDomain(override);
+    if (hc !== null) {
+      lap(`target headcount ${hc} (${override}, curated domain)`);
+      return hc;
+    }
+  }
+
   const slug = /\/company\/([^/?;]+)/i.exec(companyUrl)?.[1]?.toLowerCase() ?? null;
   const searchRaw = (await apollo.searchCompanies(name)) as Record<string, unknown>;
   const orgs = (searchRaw['organizations'] ?? []) as Array<Record<string, unknown>>;
 
   // Slug identity, never the first name-match: Apollo's search for "Huntd"
   // returns "Huntd Recruit", a different company entirely.
-  const bySlug = orgs.find((o) => {
+  const bySlugHit = orgs.find((o) => {
     const u = typeof o['linkedin_url'] === 'string' ? o['linkedin_url'] : '';
     return /\/company\/([^/?;]+)/i.exec(u)?.[1]?.toLowerCase() === slug;
   });
-  const domain = typeof bySlug?.['primary_domain'] === 'string' ? bySlug['primary_domain'] : null;
+  const domain = typeof bySlugHit?.['primary_domain'] === 'string' ? bySlugHit['primary_domain'] : null;
   if (!domain) {
-    console.log(`  ! no Apollo domain matched ${companyUrl}; size will fall back to roster count`);
+    console.log(
+      `  ! no domain for ${companyUrl} (Apollo name search missed it, no curated override): ` +
+        `its edges will be scored with an unknown size. Add it to data/company-domains.json.`,
+    );
     return null;
   }
 
-  const peopleRaw = (await apollo.search(
-    peopleSearchBody({ domain, page: 1 }),
-    `headcount ${domain}`,
-  )) as Record<string, unknown>;
-  const people = (peopleRaw['people'] ?? []) as Array<Record<string, unknown>>;
-  const org = (people[0]?.['organization'] ?? {}) as Record<string, unknown>;
-  const est = org['estimated_num_employees'];
-  if (typeof est === 'number' && est > 0) {
-    lap(`target headcount ${est} (apollo, ${domain})`);
-    return est;
-  }
-  const total = (peopleRaw['pagination'] ?? {}) as Record<string, unknown>;
-  const entries = total['total_entries'];
-  if (typeof entries === 'number' && entries > 0) {
-    lap(`target headcount ~${entries} (apollo record count, ${domain})`);
-    return entries;
-  }
-  return null;
+  const hc = await headcountForDomain(domain);
+  if (hc !== null) lap(`target headcount ${hc} (apollo, ${domain})`);
+  return hc;
 }
 
 /**
@@ -213,23 +269,24 @@ async function resolveSharedHeadcounts(ours: Person[], theirs: Person[]): Promis
   const resolved = await Promise.all(
     shared.map(async ([id, name]): Promise<Entity | null> => {
       try {
-        const searchRaw = (await apollo.searchCompanies(name)) as Record<string, unknown>;
-        const orgs = (searchRaw['organizations'] ?? []) as Array<Record<string, unknown>>;
         const want = normalizeEntityName(name);
-        const hit = orgs.find(
-          (o) => typeof o['name'] === 'string' && normalizeEntityName(o['name']) === want,
-        );
-        const domain = typeof hit?.['primary_domain'] === 'string' ? hit['primary_domain'] : null;
-        if (!domain) return null;
+        let domain = domainOverrides[want] ?? null;
 
-        const peopleRaw = (await apollo.search(
-          peopleSearchBody({ domain, page: 1 }),
-          `headcount ${domain}`,
-        )) as Record<string, unknown>;
-        const people = (peopleRaw['people'] ?? []) as Array<Record<string, unknown>>;
-        const org = (people[0]?.['organization'] ?? {}) as Record<string, unknown>;
-        const est = org['estimated_num_employees'];
-        if (typeof est !== 'number' || est <= 0) return null;
+        if (!domain) {
+          const searchRaw = (await apollo.searchCompanies(name)) as Record<string, unknown>;
+          const orgs = (searchRaw['organizations'] ?? []) as Array<Record<string, unknown>>;
+          const hit = orgs.find(
+            (o) => typeof o['name'] === 'string' && normalizeEntityName(o['name']) === want,
+          );
+          domain = typeof hit?.['primary_domain'] === 'string' ? hit['primary_domain'] : null;
+        }
+        if (!domain) {
+          console.log(`  ! no domain for "${name}"; its edges keep an unknown size`);
+          return null;
+        }
+
+        const est = await headcountForDomain(domain);
+        if (est === null) return null;
 
         lap(`  ${name}: ${est} (${domain})`);
         return {
@@ -245,127 +302,143 @@ async function resolveSharedHeadcounts(ours: Person[], theirs: Person[]): Promis
   );
   return resolved.filter((e): e is Entity => e !== null);
 }
-
-// TIER 1 — the direct question, answerable from the target's own profile.
-//
-// A one-hop path is "someone on our side shares history with the target
-// personally". The target's profile is already in hand from the scrape above, so
-// this costs nothing beyond our own roster, which in the real product is indexed
-// once and read from the store. Only the *two-hop* search needs the target's
-// colleagues, and that roster is the single most expensive fetch in the system:
-// measured live, 120 Ramco Systems employees took 279 seconds against 8 seconds
-// for the profile scrape. Paying it before checking whether a direct path exists
-// is 30x the latency for an answer already available.
-lap('tier 1: our roster + the target profile + apollo headcount, concurrently');
-const [ourRaw, targetSolo, targetHeadcount] = await Promise.all([
-  harvest.companyEmployees(ourEmployer.url, app.pruning.smallCompanyMax),
-  normalizeHarvestProfiles([targetRec], { side: 'external', aliases, llm, fetchedAt }),
-  headcountOf(targetEmployer.name, targetEmployer.url),
-]);
+// Our own roster once, shared by every target: in the real product this is the
+// indexed side, read from the store rather than fetched at all.
+lap('fetching our roster');
+const ourRaw = await harvest.companyEmployees(ourEmployer.url, app.pruning.smallCompanyMax);
 const ourNorm = await normalizeHarvestProfiles(ourRaw, { side: 'internal', aliases, llm, fetchedAt });
-lap(`our side ${ourNorm.people.length} people, target profile normalized`);
+lap(`our side ${ourNorm.people.length} people`);
 
-let target = targetSolo.people[0];
-if (!target) {
-  console.error(`could not normalize the target profile ${targetSlug}`);
-  process.exit(1);
-}
-
-// Colleagues stay empty until tier 2 proves they are needed.
-const targetNorm: { people: Person[] } = { people: [target] };
-
-const targetCompanyAff = target.affiliations.find(
-  (a) => a.entityKind === 'company' && a.interval.end.kind === 'current',
-);
-if (!targetCompanyAff) {
-  console.error('target has no current company affiliation');
-  process.exit(1);
-}
-
-/** Rank and render one tier's worth of people. */
-function solve(colleagues: Person[], headcount: number, extra: Entity[] = []): {
+interface TargetOutcome {
+  slug: string;
+  name: string;
+  companyName: string;
   result: ReturnType<typeof rankPaths>;
   names: NameLookup;
   paths: ReturnType<typeof buildPaths>;
-} {
-  const entity: Entity = {
-    id: targetCompanyAff!.entityId,
-    kind: 'company',
-    name: targetCompanyAff!.entityNameRaw,
-    domain: null,
-    headcountCurrent: headcount,
-    parentEntityId: null,
-    aliases: [],
+  tier: 1 | 2;
+}
+
+async function solveTarget(slug: string, targetRec: Record<string, unknown>): Promise<TargetOutcome | null> {
+  const employer = employerOf(targetRec);
+  if (!employer) {
+    console.log(`  ! ${slug}: no company page url on the profile; skipping`);
+    return null;
+  }
+
+  // TIER 1 — the direct question, answerable from the target's own profile.
+  //
+  // A one-hop path is "someone on our side shares history with this person
+  // personally", and the profile is already in hand from the batch scrape. Only
+  // the *two-hop* search needs the target's colleagues, and that roster is the
+  // most expensive fetch in the system: 120 Ramco Systems employees took 279
+  // seconds against 8 for the scrape. Paying it before checking for a direct path
+  // is 30x the latency for an answer already available.
+  const [solo, headcount] = await Promise.all([
+    normalizeHarvestProfiles([targetRec], { side: 'external', aliases, llm, fetchedAt }),
+    headcountOf(employer.name, employer.url),
+  ]);
+  const target = solo.people[0];
+  if (!target) {
+    console.log(`  ! ${slug}: could not normalize the profile; skipping`);
+    return null;
+  }
+
+  const companyAff = target.affiliations.find(
+    (a) => a.entityKind === 'company' && a.interval.end.kind === 'current',
+  );
+  if (!companyAff) {
+    console.log(`  ! ${slug}: no current company affiliation; skipping`);
+    return null;
+  }
+
+  const solve = (colleagues: Person[], hc: number, extra: Entity[]) => {
+    const entity: Entity = {
+      id: companyAff.entityId,
+      kind: 'company',
+      name: companyAff.entityNameRaw,
+      domain: null,
+      headcountCurrent: hc,
+      parentEntityId: null,
+      aliases: [],
+    };
+    const entityMap = new Map<string, Entity>([[entity.id, entity]]);
+    // Shared past employers, so their edges are sized rather than left unknown.
+    // Added after the target's own company, which always wins on a collision.
+    for (const e of extra) if (!entityMap.has(e.id)) entityMap.set(e.id, e);
+
+    const internal = estimateSizes(ourNorm.people, entityMap, now, cfg.entity.functionShare);
+    const externals = estimateSizes([target, ...colleagues], entityMap, now, cfg.entity.functionShare);
+    const targetSized = externals.find((pp) => pp.linkedinSlug === slug)!;
+
+    const paths = buildPaths({
+      internal,
+      target: targetSized,
+      targetColleagues: externals.filter((pp) => pp.id !== targetSized.id),
+      entity,
+      now,
+      ttlDays: app.ttlDays,
+      cfg,
+    });
+    const result = rankPaths(paths, {
+      floor: app.displayFloor,
+      suppress: new Map(),
+      maxPerChampion: cfg.maxPathsPerChampion,
+    });
+    const names: NameLookup = new Map<string, string>();
+    for (const pp of [...internal, ...externals]) names.set(pp.id, pp.name);
+    return { result, names, paths };
   };
-  const entityMap = new Map<string, Entity>([[entity.id, entity]]);
-  // Shared past employers, so their edges are sized rather than left unknown.
-  // Registered after the target's own company so that entity always wins if a
-  // shared lookup happened to resolve the same id.
-  for (const e of extra) if (!entityMap.has(e.id)) entityMap.set(e.id, e);
-  const internal = estimateSizes(ourNorm.people, entityMap, now, cfg.entity.functionShare);
-  const externals = estimateSizes([target!, ...colleagues], entityMap, now, cfg.entity.functionShare);
-  const targetSized = externals.find((p) => p.linkedinSlug === targetSlug)!;
 
-  const paths = buildPaths({
-    internal,
-    target: targetSized,
-    targetColleagues: externals.filter((p) => p.id !== targetSized.id),
-    entity,
-    now,
-    ttlDays: app.ttlDays,
-    cfg,
-  });
-  const result = rankPaths(paths, {
-    floor: app.displayFloor,
-    suppress: new Map(),
-    maxPerChampion: cfg.maxPathsPerChampion,
-  });
-  const names: NameLookup = new Map<string, string>();
-  for (const pp of [...internal, ...externals]) names.set(pp.id, pp.name);
-  return { result, names, paths };
+  const shared = await resolveSharedHeadcounts(ourNorm.people, [target]);
+  let out = solve([], headcount ?? 1, shared);
+  let tier: 1 | 2 = 1;
+  lap(`${target.name} @ ${employer.name}: tier 1 — ${out.paths.length} direct, ${out.result.shown.length} above floor`);
+
+  // TIER 2 — only when no direct path exists.
+  if (out.result.shown.length === 0) {
+    lap(`  escalating to ${employer.name} colleagues for two-hop paths`);
+    const raw = await harvest.companyEmployees(employer.url, app.pruning.smallCompanyMax);
+    const norm = await normalizeHarvestProfiles(raw, { side: 'external', aliases, llm, fetchedAt });
+    const colleagues = norm.people.filter((pp) => pp.linkedinSlug !== slug);
+    const shared2 = await resolveSharedHeadcounts(ourNorm.people, norm.people);
+    out = solve(colleagues, headcount ?? norm.people.length, shared2);
+    tier = 2;
+    lap(`  tier 2 — ${colleagues.length} colleagues, ${out.paths.length} candidates, ${out.result.shown.length} above floor`);
+  }
+
+  return {
+    slug, name: target.name, companyName: employer.name,
+    result: out.result, names: out.names, paths: out.paths, tier,
+  };
 }
 
-const sharedEntities = await resolveSharedHeadcounts(ourNorm.people, [target]);
-let { result, names, paths } = solve([], targetHeadcount ?? 1, sharedEntities);
-lap(`tier 1: ${paths.length} direct candidates, ${result.shown.length} above the floor`);
+// Targets run concurrently: each is an independent chain of Apollo and Apify
+// calls, and both clients cache and pace internally.
+const outcomes = (await Promise.all(
+  targetRecs.map(({ slug, rec: r }) => solveTarget(slug, r)),
+)).filter((o): o is TargetOutcome => o !== null);
 
-// TIER 2 — only when no direct path exists. This is where the expensive roster
-// fetch lives, and it is skipped entirely whenever tier 1 already answered.
-if (result.shown.length === 0) {
-  lap(`tier 1 found nothing; escalating to ${targetEmployer.name} colleagues for two-hop paths`);
-  const targetRaw = await harvest.companyEmployees(targetEmployer.url, app.pruning.smallCompanyMax);
-  lap(`target side ${targetRaw.length} raw`);
-  const targetNorm = await normalizeHarvestProfiles(targetRaw, {
-    side: 'external', aliases, llm, fetchedAt,
-  });
-  lap(`normalized ${targetNorm.people.length} colleagues (skipped ${targetNorm.skipped})`);
-  const colleagues = targetNorm.people.filter((p) => p.linkedinSlug !== targetSlug);
-  const shared2 = await resolveSharedHeadcounts(ourNorm.people, targetNorm.people);
-  ({ result, names, paths } = solve(colleagues, targetHeadcount ?? targetNorm.people.length, shared2));
-  lap(`tier 2: ${paths.length} candidates, ${result.shown.length} above the floor`);
-} else {
-  lap('tier 1 answered — skipped the colleague roster entirely');
-}
-
-console.log('\n' + '='.repeat(72));
-console.log(`${ourEmployer.name} → ${target.name} at ${targetEmployer.name}`);
-console.log('='.repeat(72));
-console.log(renderResult(result, names));
-console.log('='.repeat(72));
-
-console.log(`\ncandidates considered: ${result.totalConsidered}`);
-console.log(`shown: ${result.shown.length} | champions: ${result.championCount}`);
-if (result.collapsed.length > 0) {
-  console.log('collapsed weak groups:');
-  for (const g of result.collapsed) console.log(`  ${g.count} via ${g.entityName} (best ${g.topScore.toFixed(3)})`);
-}
-if (result.shown.length === 0 && paths.length > 0) {
-  console.log('\nbest candidates below the display floor:');
-  for (const pp of paths.slice(0, 10)) {
-    const e = pp.edges[0]!;
-    const ev = e.evidence;
-    const label = ev.kind === 'entity' ? `${ev.entityName} (${ev.entityKind}, size ${String(ev.sizeEst)})` : ev.kind;
-    console.log(`  ${pp.score.toFixed(4)}  ${names.get(e.fromPersonId)} -> ${names.get(e.toPersonId)}  via ${label}`);
+for (const o of outcomes) {
+  console.log('\n' + '='.repeat(72));
+  console.log(`${ourEmployer.name} → ${o.name} at ${o.companyName}   [tier ${o.tier}]`);
+  console.log('='.repeat(72));
+  console.log(renderResult(o.result, o.names));
+  console.log(`\ncandidates considered: ${o.result.totalConsidered} | shown: ${o.result.shown.length} | champions: ${o.result.championCount}`);
+  if (o.result.collapsed.length > 0) {
+    for (const g of o.result.collapsed) {
+      console.log(`  collapsed: ${g.count} via ${g.entityName} (best ${g.topScore.toFixed(3)})`);
+    }
+  }
+  if (o.result.shown.length === 0 && o.paths.length > 0) {
+    console.log('best candidates below the display floor:');
+    for (const pp of o.paths.slice(0, 8)) {
+      const e = pp.edges[0]!;
+      const ev = e.evidence;
+      const label = ev.kind === 'entity' ? `${ev.entityName} (${ev.entityKind}, size ${String(ev.sizeEst)})` : ev.kind;
+      console.log(`  ${pp.score.toFixed(4)}  ${o.names.get(e.fromPersonId)} -> ${o.names.get(e.toPersonId)}  via ${label}`);
+    }
   }
 }
+console.log('='.repeat(72));
 lap('done');
