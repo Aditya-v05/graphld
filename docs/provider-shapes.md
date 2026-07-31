@@ -407,6 +407,37 @@ HackerRank name mentions across 400 profiles:
   1  "HackerRank Campus Crew - DKTE"
 ```
 
-About 1%, and the variants are *distinguishable by name*. Nothing in the pipeline
-verifies employment, and `normalizeEntityName` collapses some of these variants
-toward the real company rather than keeping them apart.
+About 1% — but the claim that `normalizeEntityName` collapses these toward the real
+company was **wrong**, and checking it reversed the conclusion.
+
+Every one of those variants has its own LinkedIn company page and therefore its own
+entity id:
+
+| display name | slug |
+|---|---|
+| `HackerRank` | `hackerrank` x1141, **none x20** |
+| `HackerRank Campus Crew MITS Gwalior-DU` | `hrcc-mits` |
+| `HackerRank Campus Crew - DKTE` | `hackerrank-campus-crew-dkte` |
+| `HackerRank UIT` | `hackerrank-uit` |
+| `Infinity Hacks \| HackerRank` | `infinity-hacks-hackerrank` |
+| `Hacker Rank`, `Hacker rank`, `HackerRank India Pvt. Ltd.` | none |
+
+So no community organisation merges into the employer — the separation already
+works, and `tests/normalize/company-variants.test.ts` now locks it in so it is not
+"improved" into a substring match later.
+
+The real defect was the **opposite**: a false SPLIT. `Hacker Rank`, typed with a
+space, normalizes to `hacker rank` and separates a genuine employee from everyone
+else; the India subsidiary does the same. Fixed through `data/org-aliases.json`, the
+mechanism designed for exactly this (`"amazon web services": "company:amazon"`
+already sits there), rather than by touching entity identity — which is load-bearing
+and where the `bridgeEntityAliases` bug came from.
+
+Measured impact: 3 people in 1,161 mentions, 0.26%. The `unresolvedEntities`
+diagnostic is how these get found — a real `graphld index` run reported 106 names
+worth curating.
+
+What remains genuinely unfixable by naming rules: a person who selects the real
+company page while not working there. Nothing in the pipeline verifies employment,
+and 20 of 1,161 `HackerRank` mentions carry no slug at all, meaning the name was
+typed freehand rather than chosen from LinkedIn's directory.

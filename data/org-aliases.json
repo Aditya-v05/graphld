@@ -49,5 +49,7 @@
   "swiggy": "company:swiggy",
   "zomato": "company:zomato",
   "paytm": "company:paytm",
-  "one97 communications": "company:paytm"
+  "one97 communications": "company:paytm",
+  "hacker rank": "company:name:hackerrank",
+  "hackerrank india": "company:name:hackerrank"
 }
