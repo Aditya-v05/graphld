@@ -156,14 +156,22 @@ export const defaultHarvestAccessors: HarvestAccessors = {
   artifactIdentifier: (a) => asString(a['patentNumber'] ?? a['number'] ?? a['id']),
   artifactDate: (a) => a['date'] ?? a['issueDate'] ?? a['publicationDate'] ?? null,
 
+  // HarvestAPI's field is `receivedRecommendations` — the words the other way
+  // round from the name guessed here originally, which silently dropped every
+  // recommendation on every profile. Measured before the fix: 391 recommendations
+  // across 67 of 120 Brex profiles, all discarded.
   recommendationsGiven: (o) =>
-    toArray(o['recommendationsGiven'] ?? toObject(o['recommendations'])['given']),
+    toArray(o['givenRecommendations'] ?? o['recommendationsGiven'] ?? toObject(o['recommendations'])['given']),
   recommendationsReceived: (o) =>
-    toArray(o['recommendationsReceived'] ?? toObject(o['recommendations'])['received']),
+    toArray(
+      o['receivedRecommendations'] ?? o['recommendationsReceived'] ?? toObject(o['recommendations'])['received'],
+    ),
+  // And the counterparty link is `givenByLink`, so fixing the field name alone
+  // would still have produced nothing usable.
   recommendationCounterpartyUrl: (r) =>
-    asString(r['linkedinUrl'] ?? r['profileUrl'] ?? r['recommenderUrl'] ?? r['url']),
+    asString(r['givenByLink'] ?? r['linkedinUrl'] ?? r['profileUrl'] ?? r['recommenderUrl'] ?? r['url']),
   recommendationCompany: (r) => asString(r['company'] ?? r['companyName'] ?? r['organizationName']),
-  recommendationText: (r) => asString(r['text'] ?? r['recommendationText'] ?? r['content']),
+  recommendationText: (r) => asString(r['description'] ?? r['text'] ?? r['recommendationText'] ?? r['content']),
 };
 
 /**

@@ -25,6 +25,7 @@ import { companyEntities } from '../src/normalize/company.js';
 import { estimateSizes } from '../src/normalize/unitsize.js';
 import { buildPaths } from '../src/path/build.js';
 import { rankPaths } from '../src/path/rank.js';
+import { chooseEnrichment } from '../src/pipeline/lookup.js';
 import { renderResult, type NameLookup } from '../src/path/render.js';
 import { canonicalSlug } from '../src/identity.js';
 import type { Entity, Person } from '../src/types.js';
@@ -285,6 +286,21 @@ async function solveTarget(slug: string, targetRec: Record<string, unknown>): Pr
 
   // TIER 2 — only when no direct path exists.
   if (out.result.shown.length === 0) {
+    // Guard the expensive fetch by the same rule the product uses. Without it a
+    // large company's roster is pulled at ~1 profile/second: 120 Ramco Systems
+    // employees took 279 seconds, and this script previously did that
+    // unconditionally.
+    const hc = companyMap.get(companyAff.entityId)?.headcountCurrent ?? null;
+    const strategy = chooseEnrichment({
+      headcount: hc,
+      rosterSize: 0,
+      companyUrl: employer.url,
+      smallCompanyMax: app.pruning.smallCompanyMax,
+    });
+    if (strategy !== 'whole_roster') {
+      lap(`  ${employer.name} has ~${String(hc ?? '?')} employees — too large to fetch whole; stopping at tier 1`);
+      return { slug, name: target.name, companyName: employer.name, result: out.result, names: out.names, paths: out.paths, tier: 1 };
+    }
     lap(`  escalating to ${employer.name} colleagues for two-hop paths`);
     const raw = await harvest.companyEmployees(employer.url, app.pruning.smallCompanyMax);
     const norm = await normalizeHarvestProfiles(raw, { side: 'external', aliases, llm, fetchedAt });
