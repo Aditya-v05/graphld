@@ -15,6 +15,29 @@ export const NAMED_UNIT_CEILING = 120;
 /** Assumed year-over-year headcount growth used to age today's count backwards. */
 export const ANNUAL_GROWTH = 1.15;
 
+/**
+ * Ceiling on how many years of growth are ever compounded.
+ *
+ * 15% a year is a startup's rate, and compounding it across decades produces
+ * discounts no company has ever sustained. Uncapped, the model claimed McKinsey had
+ * 756 people 28 years ago (37,831 today) and Intel 6,793 twenty years ago (111,179
+ * today) — off by roughly an order of magnitude against publicly known figures of
+ * about 9,000 and 100,000 respectively. Those numbers are approximate and not
+ * independently verified here, but the a-priori point stands on its own: 1.15^28 is
+ * a 50x discount, and nothing grows 15% a year for 28 years.
+ *
+ * Capping at 8 years bounds the discount at 1.15^8, about 3.1x. That is still wrong
+ * for any specific company, but wrong within a factor of a few rather than a factor
+ * of fifty, and it errs in the SAFE direction: over-sizing enlarges the denominator
+ * and suppresses a weak edge, where under-sizing manufactures a strong one. Every
+ * size error this project has found cost more when it ran low.
+ *
+ * The honest fix is a growth curve per company, for which `foundedOn` is already on
+ * the company record — a firm founded in 1926 was not a fiftieth of its present size
+ * in 1998. This cap is a bound on the error, not a model of growth.
+ */
+export const MAX_AGED_YEARS = 8;
+
 /** A company never shrinks, by this model's arithmetic, below this floor. */
 const MIN_HEADCOUNT = 5;
 
@@ -57,7 +80,8 @@ const NARROW_KINDS: ReadonlySet<EntityKind> = new Set<EntityKind>([
 export function estimateHeadcountThen(now: number | null, yearsAgo: number | null): number | null {
   if (now === null) return null;
   if (yearsAgo === null || yearsAgo <= 0) return now;
-  const aged = now / Math.pow(ANNUAL_GROWTH, yearsAgo);
+  const compounded = Math.min(yearsAgo, MAX_AGED_YEARS);
+  const aged = now / Math.pow(ANNUAL_GROWTH, compounded);
   return Math.max(MIN_HEADCOUNT, Math.round(aged));
 }
 

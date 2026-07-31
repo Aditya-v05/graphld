@@ -233,12 +233,23 @@ async function solveTarget(slug: string, targetRec: Record<string, unknown>): Pr
     return null;
   }
 
-  const companyAff = target.affiliations.find(
+  // A target between jobs still has shared history worth finding. Deepak Uppal
+  // left Slack in April 2023 and lists nothing since, and skipping him lost every
+  // DIRECT path to him — which is most of the value. Only the two-hop search needs
+  // a current employer, to find colleagues.
+  const companyAff =
+    target.affiliations.find((a) => a.entityKind === 'company' && a.interval.end.kind === 'current') ??
+    target.affiliations.find((a) => a.entityKind === 'company') ??
+    null;
+  if (companyAff === null) {
+    console.log(`  ! ${slug}: no company history at all; skipping`);
+    return null;
+  }
+  const hasCurrentEmployer = target.affiliations.some(
     (a) => a.entityKind === 'company' && a.interval.end.kind === 'current',
   );
-  if (!companyAff) {
-    console.log(`  ! ${slug}: no current company affiliation; skipping`);
-    return null;
+  if (!hasCurrentEmployer) {
+    console.log(`  ! ${slug}: lists no current employer — direct paths only, no colleague search`);
   }
 
   const solve = (colleagues: Person[]) => {
@@ -284,8 +295,9 @@ async function solveTarget(slug: string, targetRec: Record<string, unknown>): Pr
   let tier: 1 | 2 = 1;
   lap(`${target.name} @ ${employer.name}: tier 1 — ${out.paths.length} direct, ${out.result.shown.length} above floor`);
 
-  // TIER 2 — only when no direct path exists.
-  if (out.result.shown.length === 0) {
+  // TIER 2 — only when no direct path exists, and only when there is a current
+  // employer whose colleagues could bridge.
+  if (out.result.shown.length === 0 && hasCurrentEmployer) {
     // Guard the expensive fetch by the same rule the product uses. Without it a
     // large company's roster is pulled at ~1 profile/second: 120 Ramco Systems
     // employees took 279 seconds, and this script previously did that

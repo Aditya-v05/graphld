@@ -73,8 +73,20 @@ export function isPlaceholderEntityName(raw: string): boolean {
   return PLACEHOLDER_ENTITY_NAMES.has(normalizeEntityName(raw));
 }
 
+/**
+ * Common TLDs stripped when a company name is written as its domain. Verified
+ * live: Deepak Uppal's profile writes Salesforce as `salesforce.com`, which
+ * normalized to `salesforcecom` and split from every colleague who wrote
+ * `Salesforce`. Applied before punctuation is flattened, since afterwards the dot
+ * is gone and `salesforcecom` is indistinguishable from a real word.
+ */
+const NAME_AS_DOMAIN = /\.(com|io|ai|co|net|org|dev|app|so|xyz|me|inc)$/;
+
 export function normalizeEntityName(raw: string): string {
   let s = raw.toLowerCase().trim();
+  // Only when the whole name is one domain-like token: "Booking.com" -> "booking",
+  // while "Acme.com Holdings Ltd" keeps its structure for the suffix rules below.
+  if (!/\s/.test(s)) s = s.replace(NAME_AS_DOMAIN, '');
   // Periods are dropped outright (not replaced with a space) so abbreviations
   // like "J.P." collapse to "jp" rather than splitting into "j p". Other
   // punctuation (commas, ampersands, apostrophes, ...) acts as a word
@@ -122,7 +134,8 @@ export function drainUnresolved(): string[] {
 }
 
 /** Separates a child entity's kind and parent id from its label. */
-const CHILD_SEP = '|';
+/** Separator between a child entity's parent id and its label. */
+export const CHILD_SEP = '|';
 
 /**
  * Canonical id for any entity kind. Ids are kind-prefixed so a company and a

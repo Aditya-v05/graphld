@@ -1,6 +1,6 @@
 import type { AliasMap } from '../entities.js';
-import { resolveEntityId } from '../entities.js';
-import type { Entity, Function_ } from '../types.js';
+import { CHILD_SEP, resolveEntityId } from '../entities.js';
+import type { Entity, Function_, Person } from '../types.js';
 
 /**
  * LinkedIn's own "Current Function" vocabulary mapped onto our taxonomy.
@@ -269,6 +269,89 @@ export function applyApolloCounts(
     out.set(id, count === undefined || count <= 0 ? e : { ...e, headcountCurrent: count });
   }
   return out;
+}
+
+/**
+ * Every id spelling of a company mapped onto ONE canonical id.
+ *
+ * `companyEntities` registers a company under its domain, name and slug ids so a
+ * headcount can be found whichever spelling an affiliation used. That fixes size
+ * lookup but not MATCHING: two people whose positions carry different spellings of
+ * the same employer still resolve to different entity ids and never match.
+ *
+ * And they do differ, because a large company has several LinkedIn pages. Measured
+ * live: Intel appeared as both `Intel` (sized 5,907) and `Intel Corporation`
+ * (41,796) in one run, McKinsey as both the real firm and a 756-person page, and
+ * Deepak Uppal's profile writes Salesforce as `salesforce.com`, which normalizes to
+ * `salesforcecom` rather than `salesforce`. Name normalization cannot help — it
+ * already collapses "Intel Corporation" to "intel" — because identity is taken from
+ * the slug, and the slugs genuinely differ.
+ *
+ * The canonical id is the domain-derived one where a domain is known, since a domain
+ * identifies a company far more stably than either a page slug or a display name.
+ */
+export function companyCanonicalIds(raws: unknown[], aliases: AliasMap): Map<string, string> {
+  const out = new Map<string, string>();
+
+  for (const raw of raws) {
+    const d = toCompanyDetails(raw);
+    if (d === null) continue;
+
+    const label = d.name ?? d.slug ?? '';
+    const ids: string[] = [];
+    if (d.domain !== null) ids.push(resolveEntityId('company', { name: label, domain: d.domain }, aliases));
+    if (d.name !== null) ids.push(resolveEntityId('company', { name: d.name }, aliases));
+    if (d.slug !== null) ids.push(resolveEntityId('company', { name: d.slug }, aliases));
+    if (ids.length === 0) continue;
+
+    // Prefer the domain id; it is the first pushed when a domain exists.
+    const canonical = ids[0]!;
+    for (const id of ids) {
+      // Never remap an id that another company already claimed: two companies
+      // sharing a spelling is a collision to leave alone, not to merge blindly.
+      if (!out.has(id)) out.set(id, canonical);
+    }
+  }
+  return out;
+}
+
+/**
+ * Rewrite company entity ids on every affiliation to their canonical form.
+ *
+ * Child ids are rewritten through their parent, so a function slice or cohort
+ * follows its company: `company_function:company:name:intel|engineering` becomes
+ * `company_function:company:domain:intel.com|engineering`. Without that the parent
+ * would canonicalise while its slices stayed split, which is worse than leaving
+ * both alone — the slice is the edge that usually scores highest.
+ *
+ * Pure: returns copies and never mutates the input.
+ */
+export function canonicalizeCompanyIds(people: Person[], canonical: Map<string, string>): Person[] {
+  if (canonical.size === 0) return people;
+
+  const remap = (entityId: string): string => {
+    const direct = canonical.get(entityId);
+    if (direct !== undefined) return direct;
+
+    // A child id: `<kind>:<parentId>|<label>`.
+    const sep = entityId.indexOf(CHILD_SEP);
+    if (sep < 0) return entityId;
+    const kindEnd = entityId.indexOf(':');
+    if (kindEnd < 0) return entityId;
+    const kind = entityId.slice(0, kindEnd);
+    const parentId = entityId.slice(kindEnd + 1, sep);
+    const label = entityId.slice(sep + CHILD_SEP.length);
+    const parentCanonical = canonical.get(parentId);
+    return parentCanonical === undefined ? entityId : `${kind}:${parentCanonical}${CHILD_SEP}${label}`;
+  };
+
+  return people.map((p) => ({
+    ...p,
+    affiliations: p.affiliations.map((a) => {
+      const next = remap(a.entityId);
+      return next === a.entityId ? a : { ...a, entityId: next };
+    }),
+  }));
 }
 
 export function companyEntities(raws: unknown[], aliases: AliasMap): Map<string, Entity> {

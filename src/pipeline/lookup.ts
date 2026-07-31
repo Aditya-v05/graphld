@@ -3,7 +3,9 @@ import type { AppConfig } from '../config.js';
 import type { ScoringConfig } from '../score/config.js';
 import { DEFAULT_MAX_ROSTER_PAGES, mergeRosterPages, peopleSearchBody } from '../providers/apollo.js';
 import { normalizeApolloPeople } from '../normalize/apollo.js';
-import { applyApolloCounts, companyEntities } from '../normalize/company.js';
+import {
+  applyApolloCounts, canonicalizeCompanyIds, companyCanonicalIds, companyEntities,
+} from '../normalize/company.js';
 import { normalizeHarvestProfiles } from '../normalize/harvest.js';
 import { mergePeople } from '../normalize/merge.js';
 import { estimateSizes } from '../normalize/unitsize.js';
@@ -174,6 +176,7 @@ export async function lookup(
 
   // `shallow` is whatever Apollo knew, merged under the deep records so that
   // anyone Apollo saw and Harvest missed still appears (with a thin history).
+  const canonicalIds = new Map<string, string>();
   let deepRaw: unknown[];
   let shallow: Person[];
   let skipped: number;
@@ -253,6 +256,10 @@ export async function lookup(
     try {
       const pages = urls.size === 0 ? [] : await deps.harvest.companyDetails([...urls].sort());
       const fromPages = companyEntities(pages, aliases);
+      // Collapse every spelling of each company onto one id, so two people whose
+      // positions name the same employer differently actually match. Measured live:
+      // Intel appeared as both `Intel` (5,907) and `Intel Corporation` (41,796).
+      for (const [from, to] of companyCanonicalIds(pages, aliases)) canonicalIds.set(from, to);
 
       // Apollo's current-employee count per domain, which beats LinkedIn's
       // associated-member count by a wide margin on the one company counted
@@ -294,7 +301,7 @@ export async function lookup(
   // person the whole lookup is about, and mergePeople gives the earlier side
   // precedence on contested fields.
   const externals = estimateSizes(
-    mergePeople([[profileTarget], deep, shallow]),
+    canonicalizeCompanyIds(mergePeople([[profileTarget], deep, shallow]), canonicalIds),
     entityMap, deps.now, deps.functionShares,
   );
 
@@ -310,7 +317,10 @@ export async function lookup(
   // unknown-size bucket, which is the one term that does the discriminating.
   // Mohan Sundar's Layerup stint scored 0.92 through the script path and produced
   // no path at all through the CLI for exactly this reason.
-  const internal = estimateSizes(loadPeople(deps.db, 'internal'), entityMap, deps.now, deps.functionShares);
+  const internal = estimateSizes(
+    canonicalizeCompanyIds(loadPeople(deps.db, 'internal'), canonicalIds),
+    entityMap, deps.now, deps.functionShares,
+  );
 
   // The entity used for MATCHING is taken from the target's own current-company
   // affiliation, not from Apollo.

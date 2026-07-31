@@ -3,6 +3,7 @@ import type { Affiliation, Entity, EntityKind, Person, YearMonth } from '../../s
 import { currentEnd, knownAt } from '../../src/types.js';
 import {
   ANNUAL_GROWTH,
+  MAX_AGED_YEARS,
   NAMED_UNIT_CEILING,
   estimateHeadcountThen,
   estimateSizes,
@@ -293,10 +294,11 @@ describe('estimateSizes — function slices', () => {
       interval: { start: knownAt(2016, 1), end: knownAt(2016, 7) },
     });
     const out = estimateSizes([person({ affiliations: [aff] })], entities, NOW, FUNCTION_SHARES)[0]!.affiliations[0]!;
-    // Ten years of growth reversed, then the engineering share of that. The
-    // order matters: sharing first and aging second would give a different
-    // number, and the share is of the company as it was then.
-    const aged = Math.round(1000 / Math.pow(ANNUAL_GROWTH, 10));
+    // Growth reversed, then the engineering share of that. The order matters:
+    // sharing first and aging second would give a different number, and the share
+    // is of the company as it was then. Compounding is capped at MAX_AGED_YEARS,
+    // so a ten-year-old affiliation is discounted by eight years, not ten.
+    const aged = Math.round(1000 / Math.pow(ANNUAL_GROWTH, MAX_AGED_YEARS));
     expect(out.sizeEst).toBe(Math.round(aged * FUNCTION_SHARES.engineering));
   });
 });
