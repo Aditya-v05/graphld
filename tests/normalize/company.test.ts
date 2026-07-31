@@ -36,11 +36,17 @@ describe('websiteToDomain', () => {
 });
 
 describe('toCompanyDetails', () => {
-  it('prefers employeeCount when the declared band is one of the two smallest', () => {
-    // Huntd declares 2-10 while 18 profiles list it and a roster fetch returned
-    // 19 real people. The smallest bands are the ones companies outgrow fastest
-    // and update least, so they are not trusted as a ceiling.
+  it('reports employeeCount unmodified, with no band clamp', () => {
+    // A clamp to the declared band was calibrated, committed and reverted: its
+    // reference (Apollo's estimate agreeing with the band) turned out to be one
+    // stale figure counted twice. Counting HackerRank's roster directly found >=664
+    // current employees against a declared band of 201-500, so the clamp was
+    // pushing headcounts at least 1.8x too LOW — and undersizing inflates scores.
     expect(toCompanyDetails(HUNTD)?.headcount).toBe(18);
+    expect(toCompanyDetails({
+      universalName: 'hackerrank', name: 'HackerRank',
+      employeeCount: 2182, employeeCountRange: { start: 201, end: 500 },
+    })?.headcount).toBe(2182);
   });
 
   it('reads the fields Apollo could not supply at all', () => {
@@ -91,94 +97,5 @@ describe('companyEntities', () => {
   it('skips unusable records instead of throwing', () => {
     const m = companyEntities([null, 'nope', {}, BREX], {});
     expect(m.get('company:domain:brex.com')).toBeDefined();
-  });
-});
-
-
-/**
- * The calibration set from scripts/calibrate-headcount.ts, verbatim. Reference is
- * Apollo's independent estimate for the companies where it falls inside LinkedIn's
- * declared band, which makes it independent of the associated-member count being
- * checked.
- */
-const CALIBRATION: Array<{ name: string; low: number; high: number; ref: number; count: number }> = [
-  { name: 'Linear',        low: 51,   high: 200,   ref: 71,   count: 72 },
-  { name: 'Amplitude',     low: 501,  high: 1000,  ref: 740,  count: 1068 },
-  { name: 'Airtable',      low: 501,  high: 1000,  ref: 940,  count: 1062 },
-  { name: 'Segment',       low: 51,   high: 200,   ref: 110,  count: 114 },
-  { name: 'Ramco Systems', low: 1001, high: 5000,  ref: 1800, count: 3945 },
-  { name: 'Pluralsight',   low: 1001, high: 5000,  ref: 2000, count: 1835 },
-  { name: 'Fivetran',      low: 1001, high: 5000,  ref: 1700, count: 1899 },
-  { name: 'HackerRank',    low: 201,  high: 500,   ref: 360,  count: 2182 },
-  { name: 'Algolia',       low: 501,  high: 1000,  ref: 840,  count: 939 },
-  { name: 'Contentful',    low: 501,  high: 1000,  ref: 850,  count: 1045 },
-  { name: 'Gong',          low: 1001, high: 5000,  ref: 1400, count: 2706 },
-  { name: 'dbt Labs',      low: 501,  high: 1000,  ref: 900,  count: 1166 },
-  { name: 'PlanetScale',   low: 51,   high: 200,   ref: 110,  count: 99 },
-  { name: 'Hex',           low: 51,   high: 200,   ref: 170,  count: 280 },
-  { name: 'Ramp',          low: 1001, high: 5000,  ref: 1600, count: 2636 },
-  { name: 'Deel',          low: 5001, high: 10000, ref: 8400, count: 9715 },
-  { name: 'Supabase',      low: 201,  high: 500,   ref: 390,  count: 407 },
-];
-
-function headcountFor(c: { low: number; high: number; count: number }): number {
-  return toCompanyDetails({
-    universalName: 'x', name: 'X',
-    employeeCount: c.count,
-    employeeCountRange: { start: c.low, end: c.high },
-  })!.headcount!;
-}
-
-describe('headcount clamping, against the calibration set', () => {
-  it('never moves a company further from its reference', () => {
-    // The safety property: the clamp only ever reduces an above-band count to the
-    // band's upper bound, and the reference sits inside the band, so the result is
-    // still at or above the reference. It cannot overshoot.
-    for (const c of CALIBRATION) {
-      const before = Math.abs(c.count - c.ref);
-      const after = Math.abs(headcountFor(c) - c.ref);
-      expect(after, `${c.name} moved away from its reference`).toBeLessThanOrEqual(before);
-    }
-  });
-
-  it('improves exactly the six above-band cases and leaves the rest alone', () => {
-    const improved = CALIBRATION.filter((c) => Math.abs(headcountFor(c) - c.ref) < Math.abs(c.count - c.ref));
-    expect(improved.map((c) => c.name).sort()).toEqual(
-      ['Airtable', 'Amplitude', 'Contentful', 'HackerRank', 'Hex', 'dbt Labs'],
-    );
-  });
-
-  it('fixes the case that caused false negatives', () => {
-    // At 2182 two genuine HackerRank colleagues who overlapped for two years fell
-    // below the display floor and the product reported no path at all.
-    const hr = CALIBRATION.find((c) => c.name === 'HackerRank')!;
-    expect(headcountFor(hr)).toBe(500);
-  });
-
-  it('does not pretend to catch an error hiding inside a wide band', () => {
-    // Ramco reports 3,945 inside a declared 1001-5000 against Apollo's 1,800. A
-    // 2x error fits comfortably in a 5x-wide band; this rule does not address it,
-    // and the test records that rather than implying coverage.
-    const ramco = CALIBRATION.find((c) => c.name === 'Ramco Systems')!;
-    expect(headcountFor(ramco)).toBe(3945);
-  });
-
-  it('leaves the two smallest bands untrusted', () => {
-    // Huntd: declared 2-10, 18 associated members, 19 real people counted.
-    expect(toCompanyDetails({
-      universalName: 'huntd', name: 'Huntd', employeeCount: 18, employeeCountRange: { start: 2, end: 10 },
-    })?.headcount).toBe(18);
-    // A 11-50 band is equally untrusted.
-    expect(toCompanyDetails({
-      universalName: 'x', name: 'X', employeeCount: 90, employeeCountRange: { start: 11, end: 50 },
-    })?.headcount).toBe(90);
-  });
-
-  it('treats an open-ended top band as no constraint', () => {
-    // ServiceNow's `10001+` arrives as end: null.
-    expect(toCompanyDetails({
-      universalName: 'servicenow', name: 'ServiceNow',
-      employeeCount: 35296, employeeCountRange: { start: 10001, end: null },
-    })?.headcount).toBe(35296);
   });
 });

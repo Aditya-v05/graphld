@@ -302,6 +302,12 @@ A "clamp `employeeCount` to the declared upper bound" rule was implemented and
 Huntd is the case with independent confirmation. Neither `min` nor `max` across
 sources works either — each is wrong on one of the two verified cases.
 
+### RETRACTED — the calibration below was wrong, see the direct count
+
+Everything in the next section rests on a reference that turned out to be invalid.
+It is kept because the mistake is instructive, but its conclusion is reversed by
+the measurement recorded after it.
+
 ### Resolved by calibration, and one claim retracted
 
 `scripts/calibrate-headcount.ts` measured 17 companies spanning founding years
@@ -336,3 +342,71 @@ The real measured effect of the clamp is narrower and about ranking, not coverag
 for Kanishq Sunil — an SDE 1, the same function and tier as Mohan — the path rose
 from 0.763 to 0.815 and became the top champion, displacing an unrelated artifact
 edge that had been ranked above it.
+
+
+---
+
+## The direct count that settled headcount, and reversed the calibration
+
+The calibration above used "Apollo's `estimated_num_employees` falls inside
+LinkedIn's declared band" as its reference. Those looked like two independent
+sources agreeing. **They are not.** A modelled estimate and a self-declared band
+can both derive from the same stale public reporting, and for HackerRank they did.
+Crunchbase's 251-500 agreed as well, which felt like a third confirmation and was
+really the same figure a third time.
+
+So HackerRank's roster was counted directly — 900 profiles, ~13 minutes of actor
+time, independent of every estimate:
+
+| Source | HackerRank | |
+|---|---|---|
+| **Direct count, LinkedIn roster** | **>= 664** | 888 by the raw `endDate: Present` test; 664 by the stricter reading the normalizer applies |
+| Apollo current-employee records | 708 | closest of the estimates, within 7% |
+| LinkedIn `employeeCount` | 2182 | high, but not the 6x it appeared to be |
+| Apollo `estimated_num_employees` | 360 | roughly half |
+| LinkedIn declared band | 201-500 | stale |
+| Crunchbase band | 251-500 | stale |
+
+**The count is a floor, not a total.** The density of current employees holds at
+97-100% through all 900 positions and never falls off, so the roster was still
+supplying current staff when our own cap stopped it.
+
+Consequences:
+
+- **The clamp is reverted.** It moved HackerRank from 2182 to 500 — from somewhat
+  high to at least 1.8x too LOW. Undersizing inflates every score at that company,
+  which is the more damaging direction.
+- **Its "safety property" was conditional and the condition failed.** The argument
+  was that the reference sits inside the band, so clamping cannot overshoot. That
+  holds only if the band is right. The band was wrong.
+- **The six measured "improvements" cannot be trusted.** They were improvements
+  against a reference now known to run low.
+- **`estimated_num_employees` is not the best source.** It was about half.
+
+Also measured, and worth keeping: Apollo's domain-filtered people search is
+**current-employer-only** — verified 25/25 and 12/12 have the queried domain as
+their current organization. So `pagination.total_entries` counts people, not
+records, and 708 was a genuine enumeration rather than the alumni-padded number it
+was previously described as. It is the most promising alternative source, but it
+under-counts small companies badly (12 against 19 real at Huntd, 5 against 10 at
+Layerup) and is not wired in.
+
+### Self-asserted employment is a real, measured risk
+
+LinkedIn employment is a claim, not a fact, so a false claim produces a warm-intro
+path to a stranger. Measured on HackerRank — a developer brand people attach
+themselves to, so close to a worst case — the noise is small but present. Of 644
+HackerRank name mentions across 400 profiles:
+
+```
+644  "HackerRank"
+  1  "HackerRank Campus Crew MITS Gwalior-DU"
+  1  "HackerRank Orchestrate Hackathon"
+  1  "Infinity Hacks | HackerRank"
+  1  "HackerRank UIT"
+  1  "HackerRank Campus Crew - DKTE"
+```
+
+About 1%, and the variants are *distinguishable by name*. Nothing in the pipeline
+verifies employment, and `normalizeEntityName` collapses some of these variants
+toward the real company rather than keeping them apart.

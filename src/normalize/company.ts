@@ -53,61 +53,52 @@ export function websiteToDomain(raw: unknown): string | null {
 }
 
 /**
- * Smallest declared band whose upper bound is trusted as a ceiling.
+ * Headcount from a company page: LinkedIn's `employeeCount`, unmodified.
  *
- * The bands are 1-10, 11-50, 51-200, 201-500, 501-1000, 1001-5000, 5001-10000,
- * 10001+. A company picks one at signup and frequently never revisits it, and the
- * two smallest are the ones outgrown fastest and updated least — Huntd declares
- * 2-10 while 18 profiles list it and a roster fetch returned 19 real people. They
- * are also below the segment this tool serves. So the ceiling applies from 51-200
- * upward only.
- */
-const TRUSTED_BAND_CEILING = 200;
-
-/**
- * Headcount from a company page, with the declared band applied as a ceiling.
+ * A clamp to `employeeCountRange` was implemented, calibrated against 17
+ * companies, committed, and then **reverted** — because the calibration's
+ * reference was invalid and the clamp made the one directly measured case worse.
  *
- * The two fields measure different things. `employeeCount` counts *associated
- * members* — profiles that list the company — so it includes people who left and
- * never updated. `employeeCountRange` is the band the company itself selected,
- * describing current staff.
+ * The reference was "Apollo's `estimated_num_employees` falls inside LinkedIn's
+ * declared band". Those looked like two independent sources agreeing. They are
+ * not: a modelled estimate and a self-declared band can both derive from the same
+ * stale public reporting, and for HackerRank they did. Crunchbase's 251-500 agreed
+ * too, which felt like a third confirmation and was really the same number a third
+ * time.
  *
- * Calibrated against 17 companies (scripts/calibrate-headcount.ts), using as
- * reference the cases where Apollo's independent estimate falls inside the
- * declared band. `employeeCount` is usually close — median 1.16x the reference —
- * but occasionally far out: HackerRank reports 2,182 against a declared 201-500
- * that Apollo (360) and Crunchbase (251-500) both corroborate, a 6.1x error.
+ * Counting HackerRank's roster directly settled it. Of 900 profiles fetched, 888
+ * hold a current HackerRank position by the raw `endDate: Present` test (664 by the
+ * stricter reading this normalizer applies, which treats a missing end date as
+ * unknown rather than current). The density of current employees stays at 97-100%
+ * through all 900 positions and never falls off, so the roster was still supplying
+ * current staff when our own cap stopped it — the true figure is a floor above 664,
+ * plausibly beyond 900.
  *
- * Two hypotheses were tested and rejected before settling here. Correcting by a
- * flat factor fails because the median is 1.16x while the mean is 1.58x — the
- * distribution is one long tail, not a bias. Correcting by company age fails
- * because age does not predict the error: Segment at 30 years is 1.04x while Hex
- * at 7 years is 1.65x, and removing HackerRank leaves 1.28x young against 1.36x
- * old, which is noise.
+ * Against that:
  *
- * So the band is used to *detect* an outlier rather than to *correct* a bias, and
- * only ever downward. That has a safety property worth stating: the clamped value
- * is the band's upper bound, and the reference sits inside the band, so clamping
- * always moves toward the truth and can never overshoot below it. Measured over
- * the 17: six improved, none worsened, eleven untouched.
+ *   direct count (LinkedIn roster)        >= 664, density flat at the 900 cap
+ *   Apollo current-employee records          708   closest of the estimates
+ *   LinkedIn employeeCount                  2182   high, but not the 6x it appeared
+ *   Apollo estimated_num_employees           360   roughly half
+ *   LinkedIn declared band               201-500   stale
+ *   Crunchbase band                      251-500   stale
  *
- * What it does NOT catch is a wide band. Ramco Systems reports 3,945 inside a
- * declared 1001-5000 against Apollo's 1,800, and Gong 2,706 inside the same band
- * against 1,400. A 2x error hides comfortably inside a 5x-wide band, and nothing
- * here addresses that.
- */
-function headcountOf(o: Record<string, unknown>): number | null {
+ * The clamp moved HackerRank from 2182 to 500 — from somewhat high to at least
+ * 1.8x too LOW, and undersizing inflates every score at that company. The "safety
+ * property" claimed for it (the reference sits inside the band, so clamping cannot
+ * overshoot) held only if the band was right, and the band was wrong. Its six
+ * measured "improvements" across the 17 companies were improvements against a
+ * reference that is now known to run low, so they cannot be trusted either.
+ *
+ * So: no correction is applied. `employeeCount` is the best available figure and
+ * there is no validated adjustment for it. Apollo's current-employee record count
+ * (`pagination.total_entries` on a domain-filtered people search — verified
+ * current-employer-only, 25/25 and 12/12) came within 7% of the direct count and
+ * is the most promising alternative, but it under-counts small companies badly
+ * (12 against 19 real at Huntd, 5 against 10 at Layerup) and is not wired in.
+ */function headcountOf(o: Record<string, unknown>): number | null {
   const n = o['employeeCount'];
-  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return null;
-  const count = Math.round(n);
-
-  const range = o['employeeCountRange'];
-  if (range === null || typeof range !== 'object') return count;
-  const end = (range as Record<string, unknown>)['end'];
-  // An open-ended top band (`10001+` arrives as null) constrains nothing.
-  if (typeof end !== 'number' || !Number.isFinite(end) || end < TRUSTED_BAND_CEILING) return count;
-
-  return Math.min(count, Math.round(end));
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.round(n) : null;
 }
 
 export function toCompanyDetails(raw: unknown): CompanyDetails | null {
