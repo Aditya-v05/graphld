@@ -1,0 +1,94 @@
+import { describe, it, expect } from 'vitest';
+import { websiteToDomain, toCompanyDetails, companyEntities } from '../../src/normalize/company.js';
+
+/** The four live shapes, verbatim from harvestapi/linkedin-company. */
+const BREX = {
+  universalName: 'brexhq', name: 'Brex',
+  website: 'https://brex.com/', employeeCount: 1928, employeeCountRange: { start: 1001, end: 5000 },
+};
+const MONACO = { universalName: 'monaco-gtm', name: 'Monaco', website: 'www.monaco.com', employeeCount: 106 };
+const SERVICENOW = { universalName: 'servicenow', name: 'ServiceNow', website: 'http://www.servicenow.com', employeeCount: 35296 };
+const HUNTD = {
+  universalName: 'huntd', name: 'Huntd',
+  website: 'https://gethuntd.com/', employeeCount: 18, employeeCountRange: { start: 2, end: 10 },
+};
+
+describe('websiteToDomain', () => {
+  it('reduces every live shape to a bare host', () => {
+    // The field is free text a company typed into a form, so all three of these
+    // are real values observed in one four-company batch.
+    expect(websiteToDomain('https://brex.com/')).toBe('brex.com');
+    expect(websiteToDomain('www.monaco.com')).toBe('monaco.com');
+    expect(websiteToDomain('http://www.servicenow.com')).toBe('servicenow.com');
+    expect(websiteToDomain('https://gethuntd.com/')).toBe('gethuntd.com');
+  });
+
+  it('strips paths, ports, queries and case', () => {
+    expect(websiteToDomain('HTTPS://Brex.COM:8443/careers?x=1')).toBe('brex.com');
+  });
+
+  it('rejects anything that is not a registrable domain', () => {
+    // A bare token would resolve to a bogus entity id, which is worse than none.
+    for (const bad of [null, undefined, '', '   ', 'localhost', 'not a url', 'mailto:a@b.com', 'ftp://x.com', 42]) {
+      expect(websiteToDomain(bad)).toBeNull();
+    }
+  });
+});
+
+describe('toCompanyDetails', () => {
+  it('prefers employeeCount over the coarse range', () => {
+    // Huntd came back as employeeCount 18 with a range of {2, 10}; the two do
+    // not agree, and the precise figure is the one to use.
+    expect(toCompanyDetails(HUNTD)?.headcount).toBe(18);
+  });
+
+  it('reads the fields Apollo could not supply at all', () => {
+    expect(toCompanyDetails(SERVICENOW)).toEqual({
+      slug: 'servicenow', name: 'ServiceNow', domain: 'servicenow.com', headcount: 35296,
+    });
+  });
+
+  it('returns null headcount rather than zero or a guess', () => {
+    expect(toCompanyDetails({ universalName: 'x', name: 'X' })?.headcount).toBeNull();
+    expect(toCompanyDetails({ universalName: 'x', name: 'X', employeeCount: 0 })?.headcount).toBeNull();
+  });
+
+  it('rejects a record with no identity at all', () => {
+    expect(toCompanyDetails({ website: 'https://x.com' })).toBeNull();
+    expect(toCompanyDetails(null)).toBeNull();
+    expect(toCompanyDetails('nope')).toBeNull();
+  });
+});
+
+describe('companyEntities', () => {
+  it('registers one company under both its domain id and its name id', () => {
+    // The whole point: HarvestAPI positions carry no domain and resolve to
+    // company:name:brex, while Apollo's carry one and resolve to
+    // company:domain:brex.com. Without both keys the two ids split one company
+    // and half its affiliations lose the size estimate.
+    const m = companyEntities([BREX], {});
+    expect(m.get('company:domain:brex.com')?.headcountCurrent).toBe(1928);
+    expect(m.get('company:name:brex')?.headcountCurrent).toBe(1928);
+  });
+
+  it('covers the slug spelling too', () => {
+    expect(companyEntities([BREX], {}).get('company:name:brexhq')?.headcountCurrent).toBe(1928);
+  });
+
+  it('carries the domain onto every registration', () => {
+    for (const e of companyEntities([BREX], {}).values()) expect(e.domain).toBe('brex.com');
+  });
+
+  it('handles a batch without letting one company displace another', () => {
+    const m = companyEntities([BREX, MONACO, SERVICENOW, HUNTD], {});
+    expect(m.get('company:domain:brex.com')?.headcountCurrent).toBe(1928);
+    expect(m.get('company:domain:monaco.com')?.headcountCurrent).toBe(106);
+    expect(m.get('company:domain:servicenow.com')?.headcountCurrent).toBe(35296);
+    expect(m.get('company:domain:gethuntd.com')?.headcountCurrent).toBe(18);
+  });
+
+  it('skips unusable records instead of throwing', () => {
+    const m = companyEntities([null, 'nope', {}, BREX], {});
+    expect(m.get('company:domain:brex.com')).toBeDefined();
+  });
+});

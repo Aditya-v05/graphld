@@ -1,0 +1,124 @@
+import type { AliasMap } from '../entities.js';
+import { resolveEntityId } from '../entities.js';
+import type { Entity } from '../types.js';
+
+/** A LinkedIn company page, reduced to the two fields that drive scoring. */
+export interface CompanyDetails {
+  /** LinkedIn's `universalName`, i.e. the `/company/<slug>` segment. */
+  slug: string | null;
+  name: string | null;
+  /** Bare registrable domain, lowercased — `brex.com`, not `https://brex.com/`. */
+  domain: string | null;
+  headcount: number | null;
+}
+
+function asString(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  return t === '' ? null : t;
+}
+
+/**
+ * A LinkedIn `website` value reduced to a bare host.
+ *
+ * The field is free text a company typed into a form, so it arrives in every
+ * shape: `https://brex.com/`, `www.monaco.com`, `http://www.servicenow.com`.
+ * Only the host is wanted, lowercased, with a leading `www.` stripped, because
+ * that is what Apollo's domain filter and `resolveEntityId` both key on.
+ */
+export function websiteToDomain(raw: unknown): string | null {
+  const s = asString(raw);
+  if (s === null) return null;
+
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`;
+  let host: string;
+  try {
+    const u = new URL(withScheme);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    // Reject userinfo. Without this, `mailto:a@b.com` — which has no `//` and so
+    // gets the https prefix — parses as user `mailto`, password `a`, host
+    // `b.com`, and an email address silently becomes a company domain. Also
+    // closes `https://real.com@evil.com`.
+    if (u.username !== '' || u.password !== '') return null;
+    host = u.hostname;
+  } catch {
+    return null;
+  }
+
+  host = host.toLowerCase().replace(/\.$/, '');
+  if (host.startsWith('www.')) host = host.slice(4);
+  // A host with no dot is not a registrable domain — reject rather than emit a
+  // token that would resolve to a bogus entity id.
+  return host.includes('.') && !host.startsWith('.') && !host.endsWith('.') ? host : null;
+}
+
+/**
+ * `employeeCount` is LinkedIn's own figure and is preferred over
+ * `employeeCountRange`, which is a coarse band and is not always consistent
+ * with it — Huntd came back as `employeeCount: 18` with a range of `{2, 10}`.
+ */
+function headcountOf(o: Record<string, unknown>): number | null {
+  const n = o['employeeCount'];
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+}
+
+export function toCompanyDetails(raw: unknown): CompanyDetails | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const slug = asString(o['universalName']);
+  const name = asString(o['name']);
+  if (slug === null && name === null) return null;
+  return {
+    slug: slug === null ? null : slug.toLowerCase(),
+    name,
+    domain: websiteToDomain(o['website']),
+    headcount: headcountOf(o),
+  };
+}
+
+/**
+ * Company pages → `Entity` records, indexed under **every** id an affiliation
+ * might have resolved to.
+ *
+ * This double registration is the point. A position carrying a domain resolves
+ * to `company:domain:brex.com`, while one carrying only a name resolves to
+ * `company:name:brex`, and HarvestAPI positions never carry a domain (see
+ * docs/provider-shapes.md). Registering the same entity under both ids is what
+ * lets a headcount found once apply to affiliations from either provider,
+ * instead of the two ids splitting one company and losing the size estimate on
+ * one half of it.
+ *
+ * The returned map is keyed by entity id, so a later company never silently
+ * displaces an earlier one under a shared key.
+ */
+export function companyEntities(raws: unknown[], aliases: AliasMap): Map<string, Entity> {
+  const out = new Map<string, Entity>();
+
+  for (const raw of raws) {
+    const d = toCompanyDetails(raw);
+    if (d === null) continue;
+
+    const ids: string[] = [];
+    const label = d.name ?? d.slug ?? '';
+    if (d.domain !== null) ids.push(resolveEntityId('company', { name: label, domain: d.domain }, aliases));
+    if (d.name !== null) ids.push(resolveEntityId('company', { name: d.name }, aliases));
+    // The slug is a third spelling worth covering: a position whose company name
+    // differs from the page title ("Brex" vs "brexhq") still lands here.
+    if (d.slug !== null) ids.push(resolveEntityId('company', { name: d.slug }, aliases));
+
+    for (const id of ids) {
+      if (out.has(id)) continue;
+      out.set(id, {
+        id,
+        kind: 'company',
+        name: d.name ?? d.slug ?? id,
+        domain: d.domain,
+        headcountCurrent: d.headcount,
+        parentEntityId: null,
+        aliases: [],
+      });
+    }
+  }
+
+  return out;
+}

@@ -6,6 +6,7 @@ const APIFY = 'https://api.apify.com/v2';
 
 export const ACTOR_COMPANY_EMPLOYEES = 'harvestapi~linkedin-company-employees';
 export const ACTOR_PROFILE_SCRAPER = 'harvestapi~linkedin-profile-scraper';
+export const ACTOR_COMPANY_DETAILS = 'harvestapi~linkedin-company';
 
 /**
  * The actor validates this against an exact allow-list, and the permitted values
@@ -129,6 +130,35 @@ export class HarvestClient {
       ACTOR_COMPANY_EMPLOYEES,
       { companies: [companyUrlOrDomain], maxItems },
       `${companyUrlOrDomain} employees`,
+    );
+  }
+
+  /**
+   * Company pages: LinkedIn's own `website` and `employeeCount` for each.
+   *
+   * This is the authoritative answer to two questions that were previously
+   * guessed at. Apollo's company-name search cannot find some of the
+   * best-known companies — "Brex" returns only "PT BREXA Raya Indonesia" and
+   * "Brex Technologies LLC", "ServiceNow" only its AI-research and
+   * early-careers sub-pages — and without a domain there is no headcount, and
+   * without a headcount the size factor goes neutral and inflates every
+   * shared-employer edge at a large company.
+   *
+   * LinkedIn answers both directly: `website` gave `https://gethuntd.com/` for
+   * Huntd, a domain neither Apollo's search nor the company slug could produce,
+   * and `employeeCount` gave 35,296 for ServiceNow and 1,928 for Brex where
+   * Apollo returned nothing at all.
+   *
+   * Bulk, and cheap: four companies in 9.2s in one run. Urls are deduplicated
+   * and sorted for the same cache-hit reason as `profiles`.
+   */
+  async companyDetails(companyUrls: string[]): Promise<unknown[]> {
+    const unique = [...new Set(companyUrls.filter((u) => u.trim() !== ''))].sort();
+    if (unique.length === 0) return [];
+    return this.runActor(
+      ACTOR_COMPANY_DETAILS,
+      { companies: unique },
+      `${unique.length} company page(s)`,
     );
   }
 

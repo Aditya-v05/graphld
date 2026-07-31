@@ -1,7 +1,0 @@
-{
-  "_comment": "Company display name (as it appears on LinkedIn) -> primary domain. Curated escape hatch for companies Apollo's name search cannot find, which includes some of the best-known ones: searching 'Brex' returns only 'PT BREXA Raya Indonesia' and 'Brex Technologies LLC', and 'ServiceNow' returns only its AI-research and early-careers sub-pages. A domain is all that is needed, because Apollo's people search keyed by domain does resolve them (brex.com -> 1316 records). Without an entry here such a company has no headcount, and no headcount means the size factor falls back to neutral -- which inflates every shared-employer edge at a large company. Keys are matched case-insensitively after the same normalization used for entity ids.",
-  "brex": "brex.com",
-  "servicenow": "servicenow.com",
-  "hackerrank": "hackerrank.com",
-  "ramco systems": "ramco.com"
-}
