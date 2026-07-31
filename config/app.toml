@@ -10,6 +10,14 @@ ttl_days = 30
 # Paths scoring below this are replaced by "no strong path into this account".
 display_floor = 0.15
 
+# How many paths a result shows by default, overridable with --limit.
+#
+# A ranking is not an answer. Siemens Energy to Roland Busch produced 43 champions
+# above the floor, spread 0.87 down to 0.16 across 29 distinct scores — genuinely
+# differentiated, and still nothing a salesperson acts on. The count above the floor
+# is always reported, so a truncated list never reads as the whole picture.
+default_limit = 8
+
 [azure]
 endpoint = "https://jairelan2005-6346-resource.cognitiveservices.azure.com/"
 deployment = "gpt-5.6-luna"

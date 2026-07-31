@@ -16,7 +16,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { loadAppConfig, requireEnv } from '../src/config.js';
 import { loadScoringConfig } from '../src/score/config.js';
-import { loadAliases, normalizeEntityName } from '../src/entities.js';
+import { isRecruitingPage, loadAliases, normalizeEntityName } from '../src/entities.js';
 import { DiskCache } from '../src/providers/cache.js';
 import { HarvestClient } from '../src/providers/harvest.js';
 import { LlmClient } from '../src/providers/llm.js';
@@ -65,16 +65,19 @@ function arr(v: unknown): unknown[] {
 
 /** The company page url and display name from a profile's current position. */
 function employerOf(profile: Record<string, unknown>): { url: string; name: string } | null {
-  const candidates = [...arr(profile['currentPosition']), ...arr(profile['experience'])];
-  for (const raw of candidates) {
+  const found: Array<{ url: string; name: string }> = [];
+  for (const raw of [...arr(profile['currentPosition']), ...arr(profile['experience'])]) {
     const p = rec(raw);
     const url = p['companyLinkedinUrl'];
     const name = p['companyName'];
     if (typeof url === 'string' && url.trim() !== '') {
-      return { url: url.trim(), name: typeof name === 'string' ? name : '(unnamed)' };
+      found.push({ url: url.trim(), name: typeof name === 'string' ? name : '(unnamed)' });
     }
   }
-  return null;
+  if (found.length === 0) return null;
+  // Skip recruiting pages: see isRecruitingPage. A jobs page's headcount is its
+  // follower count and its colleagues are not colleagues.
+  return found.find((f) => !isRecruitingPage(f.name)) ?? found[0]!;
 }
 
 // One actor run for every profile. The ~8-15s actor startup dominates and is paid
@@ -283,6 +286,7 @@ async function solveTarget(slug: string, targetRec: Record<string, unknown>): Pr
     });
     const result = rankPaths(paths, {
       floor: app.displayFloor,
+      limit: app.defaultLimit,
       suppress: new Map(),
       maxPerChampion: cfg.maxPathsPerChampion,
     });
@@ -339,7 +343,10 @@ for (const o of outcomes) {
   console.log(`${ourEmployer.name} → ${o.name} at ${o.companyName}   [tier ${o.tier}]`);
   console.log('='.repeat(72));
   console.log(renderResult(o.result, o.names));
-  console.log(`\ncandidates considered: ${o.result.totalConsidered} | shown: ${o.result.shown.length} | champions: ${o.result.championCount}`);
+  console.log(`\ncandidates considered: ${o.result.totalConsidered} | shown: ${o.result.shown.length} | champions above floor: ${o.result.championCount}`);
+  if (o.result.championCount > o.result.shown.length) {
+    console.log(`  (showing the strongest ${o.result.shown.length} of ${o.result.championCount})`);
+  }
   if (o.result.collapsed.length > 0) {
     for (const g of o.result.collapsed) {
       console.log(`  collapsed: ${g.count} via ${g.entityName} (best ${g.topScore.toFixed(3)})`);

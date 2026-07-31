@@ -231,10 +231,18 @@ async function main(): Promise<void> {
         targetUrl,
         targetDomain: target.domain,
         targetCompanyUrl: target.companyUrl,
-        ...(limitRaw !== undefined ? { limit: Number(limitRaw) } : {}),
+        limit: limitRaw !== undefined ? Number(limitRaw) : app.defaultLimit,
       },
     );
     console.log(r.rendered);
+
+    // A truncated list must never read as the whole picture.
+    if (r.result.championCount > r.result.shown.length) {
+      console.log(
+        `\n(showing ${r.result.shown.length} of ${r.result.championCount} champions above the floor — ` +
+          `raise with --limit N.)`,
+      );
+    }
 
     // When nothing clears the floor, say what was considered and what came
     // closest. "No strong path" alone is indistinguishable from a broken

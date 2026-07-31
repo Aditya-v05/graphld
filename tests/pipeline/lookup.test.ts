@@ -24,6 +24,7 @@ const app: AppConfig = {
   azure: { endpoint: 'https://x/', deployment: 'd', apiVersion: 'v' },
   ttlDays: 30,
   displayFloor: 0.15,
+  defaultLimit: 8,
   pruning: { seniorityFloor: 'director', maxEnrich: 10, smallCompanyMax: 120 },
   pacing: { minDelayMs: 0, jitterMs: 0 },
   apollo: { maxRosterPages: 20 },

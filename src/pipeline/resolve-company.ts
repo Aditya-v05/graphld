@@ -1,5 +1,6 @@
 import { parseEndpoint } from '../normalize/dates.js';
 import { toCompanyDetails } from '../normalize/company.js';
+import { isRecruitingPage } from '../entities.js';
 
 /**
  * Minimal shape of the two providers this module needs. Not the concrete
@@ -106,24 +107,27 @@ interface CurrentEmployer {
  * when neither is present.
  */
 function currentEmployer(profile: Record<string, unknown>): CurrentEmployer | null {
-  const current = toArray(profile['currentPosition']);
-  if (current.length > 0) {
-    const pos = toRecord(current[0]);
-    const companyName = asString(pos['companyName']);
-    if (companyName) {
-      return { companyName, companyLinkedinUrl: asString(pos['companyLinkedinUrl']) };
-    }
-  }
+  const candidates: CurrentEmployer[] = [];
 
+  for (const raw of toArray(profile['currentPosition'])) {
+    const pos = toRecord(raw);
+    const companyName = asString(pos['companyName']);
+    if (companyName) candidates.push({ companyName, companyLinkedinUrl: asString(pos['companyLinkedinUrl']) });
+  }
   for (const raw of toArray(profile['experience'])) {
     const pos = toRecord(raw);
     if (parseEndpoint(pos['endDate']).kind !== 'current') continue;
     const companyName = asString(pos['companyName']);
-    if (!companyName) continue;
-    return { companyName, companyLinkedinUrl: asString(pos['companyLinkedinUrl']) };
+    if (companyName) candidates.push({ companyName, companyLinkedinUrl: asString(pos['companyLinkedinUrl']) });
   }
+  if (candidates.length === 0) return null;
 
-  return null;
+  // A recruiting page is not an employer. Kirk Tamaddon's first current position is
+  // "...Physician Careers" — 384 followers of a jobs page — while his real employer,
+  // the medical group of several thousand physicians, sits further down the SAME
+  // profile. Taking the first position attached the wrong company, wrong headcount
+  // and wrong colleagues.
+  return candidates.find((c) => !isRecruitingPage(c.companyName)) ?? candidates[0]!;
 }
 
 /**
