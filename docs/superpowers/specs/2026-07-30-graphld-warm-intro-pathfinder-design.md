@@ -442,6 +442,32 @@ profiles — real bonuses, not pillars. Build in this order.
 **Employment** — roughly 80% of all paths. Each position yields a `company` affiliation,
 and where the role string or location permits, an additional narrower affiliation:
 
+- `company_cohort` labelled "Investors and Board" for an investment or governance
+  role — investor, seed investor, angel, board member/observer, advisory board,
+  venture/general/managing/limited partner, advisor.
+
+  This is how shared-investor connectivity is obtained, and it needs no extra
+  provider: LinkedIn carries these as ordinary positions. Measured on real rosters,
+  Brex's 120 people hold 136 such positions, and one person on Layerup's ten-person
+  roster lists investor positions at twelve separate companies (EigenLayer,
+  Perplexity, Circle, Morpho Labs, Commonwealth Fusion and more). Two people who
+  are both investors or board members at the same company match on a ~12-person
+  cohort rather than on the company's headcount, because a cap table and a board
+  are order-ten people whatever the company's size — "Investor at Circle" means
+  knowing Circle's founders, not being one of its employees.
+
+  Crunchbase was evaluated for this and rejected on measurement: its actor is
+  roughly 50% reliable and fails outright on large companies (ServiceNow fails on
+  every slug variant), it yields only 15 of Brex's 58 investors, and the
+  person-level "partners" it appeared to offer turned out to be an advisors list.
+
+  Seniority is left **null** for these roles rather than defaulting to `ic`. An
+  investor has no employment rank, and calling one an individual contributor made
+  the seniority-distance factor discount every edge from them to a founder or
+  executive — precisely the relationship an investor has. The LLM fallback is
+  explicitly barred from filling that null, because it answers "ic" and undoes the
+  rule.
+
 - `company_unit` when a department or team is identifiable
 - `company_function` when it is not, but the inferred function is known and not
   `other`. Two engineers at an 1,800-person company were not two of 1,800

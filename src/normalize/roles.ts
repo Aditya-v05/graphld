@@ -88,6 +88,46 @@ const FUNCTION_RULES: Array<[RegExp, Function_]> = [
 export const FOUNDING_TEAM_SIZE_HINT = 10;
 export const INTERNSHIP_SIZE_HINT = 40;
 export const CLASS_OF_SIZE_HINT = 50;
+
+/**
+ * People holding an investor or board seat at one company.
+ *
+ * A cap table and a board are order-ten people whatever the company's headcount,
+ * and they all know the founders and usually each other. That is the whole point of
+ * treating this as a narrow cohort rather than as employment: "Investor at Circle"
+ * scored against Circle's full headcount is a weak diffuse edge, when in reality it
+ * means the person knows Circle's founders personally.
+ */
+export const INVESTOR_GROUP_SIZE_HINT = 12;
+
+/**
+ * Investment, board and advisory roles, which LinkedIn carries as ordinary
+ * positions. Measured on real rosters: 136 such positions among 120 Brex roster
+ * members, and one person on Layerup's ten-person roster (Sean Dalton) listing
+ * investor positions at twelve separate companies — EigenLayer, Perplexity, Circle,
+ * Morpho Labs and more.
+ *
+ * That makes shared-investor connectivity available with no extra provider at all.
+ * Crunchbase was evaluated for this and rejected: its actor is roughly 50%
+ * reliable, fails outright on large companies, and yields only 15 of Brex's 58
+ * investors — and the "person-level partners" it appeared to offer turned out to be
+ * an advisors list, not investors.
+ *
+ * `advisor` is included deliberately. An advisor is not an investor, but the
+ * relationship this models is the same: a small named group with direct access to
+ * the founders.
+ */
+const INVESTOR_ROLE_RE =
+  /\b(?:seed\s+)?investor\b|\bangel\b|\bboard\s+(?:member|observer|director|of\s+directors)\b|\badvisory\s+board\b|\b(?:venture|general|managing|limited)\s+partner\b|\badvisor\b|\badviser\b/i;
+
+/**
+ * True for a position that is an investment or governance relationship rather than
+ * employment. Exported so the seniority inference can decline to call an investor
+ * an individual contributor.
+ */
+export function isInvestorRole(roleRaw: string): boolean {
+  return INVESTOR_ROLE_RE.test(roleRaw);
+}
 export const ROTATIONAL_PROGRAM_SIZE_HINT = 40;
 
 const FOUNDING_TEAM_RE = /\bfounding\s+(?:engineer|member)\b|\bemployee\s*#\s*\d+\b|\bfirst\s+\d+\s+employees\b/i;
@@ -117,6 +157,17 @@ function extractYear(s: string): number | null {
 type Narrower = NonNullable<RoleFacts['narrower']>;
 
 function matchCohort(roleRaw: string): Narrower | null {
+  // Checked before the founding-team rule, because "Founding Investor" and
+  // "Founding Advisor" are investment relationships rather than founding team.
+  if (INVESTOR_ROLE_RE.test(roleRaw)) {
+    return {
+      kind: 'company_cohort',
+      label: 'Investors and Board',
+      sizeHint: INVESTOR_GROUP_SIZE_HINT,
+      sizeBasis: 'title_cohort',
+    };
+  }
+
   if (FOUNDING_TEAM_RE.test(roleRaw)) {
     return { kind: 'company_cohort', label: 'Founding Team', sizeHint: FOUNDING_TEAM_SIZE_HINT, sizeBasis: 'title_cohort' };
   }
@@ -289,8 +340,13 @@ export function ruleInferRole(roleRaw: string): RoleFacts {
     if (re.test(t)) { fn = { value, confidence: 0.9 }; break; }
   }
 
-  // A recognised function with no seniority marker at all is an individual contributor.
-  if (!seniority && fn) seniority = { value: 'ic', confidence: 0.75 };
+  // A recognised function with no seniority marker at all is an individual
+  // contributor — EXCEPT for an investment or governance role, which has no
+  // employment rank at all. Calling a seed investor an IC was actively harmful:
+  // the seniority-distance factor then discounted every edge from them to a
+  // founder or executive, which is precisely the relationship an investor has.
+  // Left null so the scorer treats the tier as unknown rather than as junior.
+  if (!seniority && fn && !isInvestorRole(t)) seniority = { value: 'ic', confidence: 0.75 };
 
   const narrower = extractNarrower(t);
 
@@ -419,7 +475,17 @@ export async function inferRoles(
       if (!target.function && r.function && VALID_FUNCTION.has(r.function)) {
         target.function = { value: r.function as Function_, confidence: r.confidence };
       }
-      if (!target.seniority && r.seniority && VALID_SENIORITY.has(r.seniority)) {
+      // An investment or governance role has no employment rank, and the rules
+      // deliberately left `seniority` null to say so. That null is a gap by the
+      // definition above, so the model gets asked and cheerfully answers "ic" —
+      // reinstating exactly the mis-inference the rule exists to prevent, and
+      // discounting every edge from an investor to a founder. The rule wins.
+      if (
+        !target.seniority &&
+        r.seniority &&
+        VALID_SENIORITY.has(r.seniority) &&
+        !isInvestorRole(items[gi]!.roleRaw)
+      ) {
         target.seniority = { value: r.seniority as Seniority, confidence: r.confidence };
       }
       if (!target.narrower && r.cohortLabel) {
