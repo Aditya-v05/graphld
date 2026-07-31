@@ -53,13 +53,61 @@ export function websiteToDomain(raw: unknown): string | null {
 }
 
 /**
- * `employeeCount` is LinkedIn's own figure and is preferred over
- * `employeeCountRange`, which is a coarse band and is not always consistent
- * with it — Huntd came back as `employeeCount: 18` with a range of `{2, 10}`.
+ * Smallest declared band whose upper bound is trusted as a ceiling.
+ *
+ * The bands are 1-10, 11-50, 51-200, 201-500, 501-1000, 1001-5000, 5001-10000,
+ * 10001+. A company picks one at signup and frequently never revisits it, and the
+ * two smallest are the ones outgrown fastest and updated least — Huntd declares
+ * 2-10 while 18 profiles list it and a roster fetch returned 19 real people. They
+ * are also below the segment this tool serves. So the ceiling applies from 51-200
+ * upward only.
+ */
+const TRUSTED_BAND_CEILING = 200;
+
+/**
+ * Headcount from a company page, with the declared band applied as a ceiling.
+ *
+ * The two fields measure different things. `employeeCount` counts *associated
+ * members* — profiles that list the company — so it includes people who left and
+ * never updated. `employeeCountRange` is the band the company itself selected,
+ * describing current staff.
+ *
+ * Calibrated against 17 companies (scripts/calibrate-headcount.ts), using as
+ * reference the cases where Apollo's independent estimate falls inside the
+ * declared band. `employeeCount` is usually close — median 1.16x the reference —
+ * but occasionally far out: HackerRank reports 2,182 against a declared 201-500
+ * that Apollo (360) and Crunchbase (251-500) both corroborate, a 6.1x error.
+ *
+ * Two hypotheses were tested and rejected before settling here. Correcting by a
+ * flat factor fails because the median is 1.16x while the mean is 1.58x — the
+ * distribution is one long tail, not a bias. Correcting by company age fails
+ * because age does not predict the error: Segment at 30 years is 1.04x while Hex
+ * at 7 years is 1.65x, and removing HackerRank leaves 1.28x young against 1.36x
+ * old, which is noise.
+ *
+ * So the band is used to *detect* an outlier rather than to *correct* a bias, and
+ * only ever downward. That has a safety property worth stating: the clamped value
+ * is the band's upper bound, and the reference sits inside the band, so clamping
+ * always moves toward the truth and can never overshoot below it. Measured over
+ * the 17: six improved, none worsened, eleven untouched.
+ *
+ * What it does NOT catch is a wide band. Ramco Systems reports 3,945 inside a
+ * declared 1001-5000 against Apollo's 1,800, and Gong 2,706 inside the same band
+ * against 1,400. A 2x error hides comfortably inside a 5x-wide band, and nothing
+ * here addresses that.
  */
 function headcountOf(o: Record<string, unknown>): number | null {
   const n = o['employeeCount'];
-  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return null;
+  const count = Math.round(n);
+
+  const range = o['employeeCountRange'];
+  if (range === null || typeof range !== 'object') return count;
+  const end = (range as Record<string, unknown>)['end'];
+  // An open-ended top band (`10001+` arrives as null) constrains nothing.
+  if (typeof end !== 'number' || !Number.isFinite(end) || end < TRUSTED_BAND_CEILING) return count;
+
+  return Math.min(count, Math.round(end));
 }
 
 export function toCompanyDetails(raw: unknown): CompanyDetails | null {

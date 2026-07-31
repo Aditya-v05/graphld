@@ -302,19 +302,37 @@ A "clamp `employeeCount` to the declared upper bound" rule was implemented and
 Huntd is the case with independent confirmation. Neither `min` nor `max` across
 sources works either — each is wrong on one of the two verified cases.
 
-**Why it matters concretely.** At `employeeCount` 2182, two genuine HackerRank
-colleagues — Mohan Sundar (SDE, 2020-2022) and Rakesh Nagaraj (eleven years
-there) — produced a candidate that fell below the display floor, so the product
-reported no path at all. Inflated size causes false negatives, which are the
-failure mode that makes a warm-intro finder useless rather than merely wrong.
+### Resolved by calibration, and one claim retracted
 
-Options not yet taken, in rough order of expected value:
+`scripts/calibrate-headcount.ts` measured 17 companies spanning founding years
+1996-2020, using as reference the cases where Apollo's independent estimate falls
+inside LinkedIn's declared band. Results:
 
-1. Count the roster we already fetch. `companyEmployees` returns real profiles, so
-   for any company under `small_company_max` the retrieved count is a direct
-   observation rather than an estimate. It is a floor, not a total, but it is
-   evidence no other source provides.
-2. Use company age as the correction. The inflation is roughly proportional to
-   age times turnover, and `foundedOn` is on the same company record already.
-3. Keep both figures on the `Entity` and let the scorer widen its uncertainty when
-   they disagree by more than ~2x, rather than silently picking one.
+- **`employeeCount` is usually close.** Median 1.16x the reference. The mean of
+  1.58x is one long tail, not a bias, so a flat correction factor is wrong.
+- **Age does not predict the error.** Segment at 30 years is 1.04x; Hex at 7 years
+  is 1.65x. Removing HackerRank leaves 1.28x young against 1.36x old — noise. The
+  age hypothesis is rejected.
+- **The declared band works as a ceiling.** Six of 17 improved, none worsened,
+  eleven untouched, with a safety property: the clamped value is the band's upper
+  bound and the reference sits inside the band, so clamping always moves toward
+  the truth and can never overshoot. Implemented in `normalize/company.ts`, with
+  the two smallest bands (1-10, 11-50) untrusted because companies outgrow them
+  fastest — Huntd declares 2-10 with 19 real people.
+- **It does not catch a wide band.** Ramco reports 3,945 inside a declared
+  1001-5000 against Apollo's 1,800; Gong 2,706 inside the same band against 1,400.
+  A 2x error hides comfortably in a 5x-wide band. Still open.
+
+**A claim retracted.** This document previously stated that inflated headcount
+caused false negatives, citing Mohan Sundar (SDE) against Rakesh Nagaraj at
+HackerRank. That was wrong, and it was an unexamined assumption rather than a
+measurement: Rakesh is **VP & GM APAC in sales**, four seniority tiers and a
+different function away from a junior SDE, scoring 0.138 on function 0.75 and
+seniority 0.5. Vivek Ravisankar is the **co-founder and CEO**, 0.131. Both are
+correct scores for a shared employer at a 300-person company between people who
+plausibly never worked together.
+
+The real measured effect of the clamp is narrower and about ranking, not coverage:
+for Kanishq Sunil — an SDE 1, the same function and tier as Mohan — the path rose
+from 0.763 to 0.815 and became the top champion, displacing an unrelated artifact
+edge that had been ranked above it.
