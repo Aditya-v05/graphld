@@ -268,3 +268,53 @@ turning an email address into a company domain. The same check closes
 
 Huntd returned `employeeCount: 18` with `employeeCountRange: {start: 2, end: 10}`.
 The two disagree; the precise figure is the one used.
+
+
+---
+
+## Headcount: no single source is reliable, and it is unresolved
+
+Size is the dominant term in the entity scorer, so this is the most consequential
+open question in the project. Three sources, measured on the same companies:
+
+| Company | LinkedIn `employeeCount` | LinkedIn declared range | Apollo `estimated_num_employees` | Best evidence of truth |
+|---|---|---|---|---|
+| HackerRank | 2182 | 201-500 | 360 | ~360 (Apollo + declared agree) |
+| Huntd | 18 | 2-10 | 7 | **~19** (our own roster fetch returned 19 people) |
+| Brex | 1928 | 1001-5000 | absent | ~1900 |
+| Ramco Systems | 3945 | 1001-5000 | 1800 | unknown, sources differ 2.2x |
+| ServiceNow | 35296 | 10001+ | absent | ~35000 |
+| Layerup | 10 | 51-200 | 10 | ~10 |
+
+**The two verifiable cases point in opposite directions.** HackerRank's
+`employeeCount` is 6.2x too high, because it counts *associated members* —
+profiles listing the company — and a thirteen-year-old company accumulates alumni
+who never update. Huntd's `employeeCount` of 18 is right, confirmed by a roster
+fetch returning 19, while Apollo said 7 and the declared band said 2-10.
+
+So: `employeeCount` over-counts old companies with turnover and is accurate for
+young ones; Apollo is accurate for established companies and badly under-counts
+new ones; the declared range is stale for companies that grew past it and
+vanity-inflated for startups that have not.
+
+A "clamp `employeeCount` to the declared upper bound" rule was implemented and
+**reverted**: it fixes HackerRank (2182 -> 500) but breaks Huntd (18 -> 10), and
+Huntd is the case with independent confirmation. Neither `min` nor `max` across
+sources works either — each is wrong on one of the two verified cases.
+
+**Why it matters concretely.** At `employeeCount` 2182, two genuine HackerRank
+colleagues — Mohan Sundar (SDE, 2020-2022) and Rakesh Nagaraj (eleven years
+there) — produced a candidate that fell below the display floor, so the product
+reported no path at all. Inflated size causes false negatives, which are the
+failure mode that makes a warm-intro finder useless rather than merely wrong.
+
+Options not yet taken, in rough order of expected value:
+
+1. Count the roster we already fetch. `companyEmployees` returns real profiles, so
+   for any company under `small_company_max` the retrieved count is a direct
+   observation rather than an estimate. It is a floor, not a total, but it is
+   evidence no other source provides.
+2. Use company age as the correction. The inflation is roughly proportional to
+   age times turnover, and `foundedOn` is on the same company record already.
+3. Keep both figures on the `Entity` and let the scorer widen its uncertainty when
+   they disagree by more than ~2x, rather than silently picking one.

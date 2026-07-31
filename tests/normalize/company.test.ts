@@ -92,3 +92,4 @@ describe('companyEntities', () => {
     expect(m.get('company:domain:brex.com')).toBeDefined();
   });
 });
+

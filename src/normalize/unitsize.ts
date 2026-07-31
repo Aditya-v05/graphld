@@ -104,10 +104,19 @@ function estimateAffiliationSize(
 
   let sizeEst: number;
   if (isFunction) {
-    // A share of the company, floored but never capped at NAMED_UNIT_CEILING:
-    // engineering at a large company really is hundreds of people.
+    // A share of the company, floored at MIN_HEADCOUNT but never above the
+    // company itself, and never capped at NAMED_UNIT_CEILING: engineering at a
+    // large company really is hundreds of people.
+    //
+    // The upper clamp matters at the small end. `estimateHeadcountThen` returns
+    // an ongoing affiliation's headcount unfloored, so a 3-person company stays
+    // 3 — while the slice's MIN_HEADCOUNT floor made its "engineering team" 5,
+    // larger than the whole company. That inverted the narrowing precisely where
+    // it should be strongest: a bigger denominator scores lower, so the function
+    // edge came out weaker than the company edge at the tiniest, most
+    // informative employers.
     const share = functionShares[affiliation.function?.value ?? 'other'];
-    sizeEst = Math.max(MIN_HEADCOUNT, Math.round(aged * share));
+    sizeEst = Math.min(aged, Math.max(MIN_HEADCOUNT, Math.round(aged * share)));
   } else {
     sizeEst = narrow ? Math.min(aged, NAMED_UNIT_CEILING) : aged;
   }

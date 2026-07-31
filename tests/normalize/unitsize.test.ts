@@ -300,3 +300,53 @@ describe('estimateSizes — function slices', () => {
     expect(out.sizeEst).toBe(Math.round(aged * FUNCTION_SHARES.engineering));
   });
 });
+
+describe('estimateSizes — a function slice never exceeds its company', () => {
+  const COMPANY_ID = 'company:domain:tiny.com';
+
+  function sizes(headcount: number) {
+    const entities = new Map<string, Entity>([
+      [COMPANY_ID, entity({ id: COMPANY_ID, kind: 'company', headcountCurrent: headcount })],
+    ]);
+    const p = person({
+      affiliations: [
+        affiliation({ entityId: COMPANY_ID, entityKind: 'company', interval: { start: knownAt(2024, 1), end: currentEnd } }),
+        affiliation({
+          entityId: `company_function:${COMPANY_ID}|engineering`,
+          entityKind: 'company_function',
+          function: { value: 'engineering', confidence: 0.9 },
+          interval: { start: knownAt(2024, 1), end: currentEnd },
+        }),
+      ],
+    });
+    const out = estimateSizes([p], entities, NOW, FUNCTION_SHARES)[0]!.affiliations;
+    return { company: out[0]!.sizeEst!, fn: out[1]!.sizeEst! };
+  }
+
+  it.each([1, 2, 3, 4, 5, 10, 18, 500])('holds at headcount %i', (hc) => {
+    // An ongoing affiliation's headcount is returned unfloored, so a 3-person
+    // company stays 3 — while the slice's MIN_HEADCOUNT floor made its
+    // engineering team 5, larger than the company. A bigger denominator scores
+    // lower, so that inverted the narrowing at the smallest employers, where it
+    // should be strongest. Caught by the batch stress harness across all 14
+    // targets before it was caught here.
+    const { company, fn } = sizes(hc);
+    expect(fn).toBeLessThanOrEqual(company);
+  });
+
+  it('still floors the slice rather than letting it reach zero', () => {
+    // exec share is 0.02, so a 100-person company would otherwise round to 2.
+    const entities = new Map<string, Entity>([
+      [COMPANY_ID, entity({ id: COMPANY_ID, kind: 'company', headcountCurrent: 100 })],
+    ]);
+    const p = person({
+      affiliations: [affiliation({
+        entityId: `company_function:${COMPANY_ID}|exec`,
+        entityKind: 'company_function',
+        function: { value: 'exec', confidence: 0.9 },
+        interval: { start: knownAt(2024, 1), end: currentEnd },
+      })],
+    });
+    expect(estimateSizes([p], entities, NOW, FUNCTION_SHARES)[0]!.affiliations[0]!.sizeEst).toBe(5);
+  });
+});
