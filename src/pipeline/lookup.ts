@@ -3,7 +3,7 @@ import type { AppConfig } from '../config.js';
 import type { ScoringConfig } from '../score/config.js';
 import { DEFAULT_MAX_ROSTER_PAGES, mergeRosterPages, peopleSearchBody } from '../providers/apollo.js';
 import { normalizeApolloPeople } from '../normalize/apollo.js';
-import { bridgeEntityAliases } from './entity-bridge.js';
+import { companyEntities } from '../normalize/company.js';
 import { normalizeHarvestProfiles } from '../normalize/harvest.js';
 import { mergePeople } from '../normalize/merge.js';
 import { estimateSizes } from '../normalize/unitsize.js';
@@ -119,6 +119,30 @@ export async function lookup(
   const entity = rosterNorm.entities[0];
   if (!entity) throw new Error(`no organisation resolved for ${opts.targetDomain}`);
 
+  // The target comes from THEIR OWN PROFILE, not from a roster.
+  //
+  // Requiring them to appear on Apollo's roster was a hard dependency on a
+  // truncated list: Ramco Systems has 2,431 Apollo records against a 40-page cap
+  // of 1,000, so a real current employee was simply absent and the lookup failed
+  // outright — reporting an auth problem, for a live session. The profile is
+  // already in the cache, having been scraped to resolve the company, so this is
+  // free. The roster is now needed only to find COLLEAGUES for two-hop paths.
+  const targetProfileRaw = await deps.harvest.profiles([opts.targetUrl]);
+  const targetSolo = await normalizeHarvestProfiles(targetProfileRaw, {
+    side: 'external',
+    aliases: deps.aliases,
+    llm: deps.llm,
+    fetchedAt: deps.fetchedAt,
+  });
+  const profileTarget = targetSolo.people.find((p) => p.linkedinSlug === targetSlug);
+  if (!profileTarget) {
+    throw new Error(
+      `could not scrape a profile for ${opts.targetUrl} ` +
+        `(${targetSolo.skipped} item(s) were provider failures). The person may not exist, ` +
+        `or the profile may be private.`,
+    );
+  }
+
   const shallowTarget = rosterNorm.people.find((p) => p.linkedinSlug === targetSlug);
 
   const enrichment = chooseEnrichment({
@@ -128,25 +152,25 @@ export async function lookup(
     smallCompanyMax: deps.app.pruning.smallCompanyMax,
   });
 
-  // The shortlist path prunes *around* the target, so it cannot run without
-  // having found them. The whole-roster path can: Apollo knew 1 of 20 Huntd
-  // employees, so requiring the target on Apollo's roster would reject a target
-  // that Harvest goes on to return. That check moves after the merge there.
-  if (enrichment === 'shortlist' && !shallowTarget) {
-    // Never treated as "target has no path" — that would silently hand back
-    // a confident-looking empty result for what might just be a stale or
-    // incomplete roster fetch. A human needs to look.
-    throw new AuthExpiredError(
-      `${opts.targetUrl} was not present in the ${opts.targetDomain} roster. ` +
-        `Either they have left the company, or the roster response was incomplete.`,
-    );
-  }
 
-  // Apollo discovered this company with a real domain; register it as an alias so a
-  // Harvest position carrying no domain resolves to the same id. Without this the
-  // two providers split one employer into two entities, the entity lookup misses,
-  // and every affiliation there loses its size estimate. See entity-bridge.
-  const aliases = bridgeEntityAliases(deps.aliases, rosterNorm.entities);
+  // Deliberately the unmodified alias map, NOT one bridged with Apollo's
+  // domain-derived ids.
+  //
+  // Bridging rewrote a Harvest position's entity id to Apollo's
+  // `company:domain:...` form. That unified the two providers within a single run,
+  // but index and lookup are separate runs with different alias maps: our side was
+  // indexed without the target company in its bridge, so it stored
+  // `company:name:layerupai`, while the target side resolved the same company to
+  // `company:domain:uselayerup.com`. Same company, two ids, ZERO candidate paths —
+  // and the CLI reported "no strong path" for a pair the scripts scored at 0.92.
+  //
+  // Every test missed it because tests normalize both sides in one call with one
+  // alias map, which is exactly the condition the bug needs to be absent.
+  //
+  // Bridging is also no longer needed: `companyEntities` registers a company page
+  // under its domain, name AND slug ids, so one headcount reaches affiliations
+  // however they spelled the company, without mutating identity.
+  const aliases = deps.aliases;
 
   // `shallow` is whatever Apollo knew, merged under the deep records so that
   // anyone Apollo saw and Harvest missed still appears (with a thin history).
@@ -162,7 +186,10 @@ export async function lookup(
     shallow = rosterNorm.people;
     skipped = 0;
   } else {
-    const pruned = pruneRoster(rosterNorm.people, shallowTarget!, entity.id, {
+    // Pruning is relative to the target's function and seniority, so it uses the
+    // profile-derived record when the roster does not contain them — which is
+    // routine once a company is large enough to exceed the page cap.
+    const pruned = pruneRoster(rosterNorm.people, shallowTarget ?? profileTarget, entity.id, {
       seniorityFloor: deps.app.pruning.seniorityFloor as Seniority,
       maxEnrich: deps.app.pruning.maxEnrich,
     });
@@ -180,26 +207,118 @@ export async function lookup(
   });
 
   const entityMap = new Map<string, Entity>(rosterNorm.entities.map((e) => [e.id, e]));
-  const externals = estimateSizes(mergePeople([deep, shallow]), entityMap, deps.now, deps.functionShares);
 
-  const target = externals.find((p) => p.linkedinSlug === targetSlug);
-  if (!target) {
-    // On the whole-roster path this is the first point at which the target's
-    // absence is knowable, and it means the same thing as the roster check
-    // above: not "no path", but "look at this".
-    throw new AuthExpiredError(
-      `${opts.targetUrl} was not found among the ${externals.length} people retrieved for ` +
-        `${opts.targetDomain}. Either they have left the company, or the fetch was incomplete.`,
-    );
+  /**
+   * Every company page appearing in the target-side raw data, keyed by url.
+   *
+   * A shared edge requires the company to be in the TARGET's history, so
+   * collecting from the target side alone covers the whole intersection — which
+   * matters because our own people are loaded from the store and carry no raw
+   * company urls to collect from.
+   *
+   * Without this, only the target's *current* employer was ever sized and every
+   * shared PAST employer fell into the unknown-size bucket, which is where most
+   * paths actually live. HackerRank rendered as "size unknown" and Mohan Sundar's
+   * path scored 0.63 where the same pair scores 0.815 with the real headcount.
+   */
+  const companyPageUrls = (raws: unknown[]): string[] => {
+    const out = new Set<string>();
+    for (const raw of raws) {
+      const o = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      for (const key of ['experience', 'currentPosition'] as const) {
+        const list = Array.isArray(o[key]) ? (o[key] as unknown[]) : [];
+        for (const e of list) {
+          const pos = e !== null && typeof e === 'object' ? (e as Record<string, unknown>) : {};
+          const u = pos['companyLinkedinUrl'];
+          if (typeof u === 'string' && u.trim() !== '') out.add(u.trim());
+        }
+      }
+    }
+    return [...out];
+  };
+
+  // The target company's own LinkedIn page, registered under every id spelling an
+  // affiliation might have resolved to.
+  //
+  // Two separate failures made this necessary. Apollo discovers the company by
+  // domain, so its entity is `company:domain:uselayerup.com`, while a HarvestAPI
+  // position carries no domain and resolves via the company slug to
+  // `company:name:layerupai`. Nothing bridged them, so the size lookup missed
+  // entirely. And Apollo frequently has no headcount at all, while the page always
+  // does. `companyEntities` registers the domain, name and slug ids together,
+  // which is what makes one headcount reach affiliations from either provider.
+  {
+    const urls = new Set(companyPageUrls([...targetProfileRaw, ...deepRaw]));
+    if (opts.targetCompanyUrl !== undefined && opts.targetCompanyUrl !== null) urls.add(opts.targetCompanyUrl);
+    try {
+      const pages = urls.size === 0 ? [] : await deps.harvest.companyDetails([...urls].sort());
+      for (const [id, e] of companyEntities(pages, aliases)) {
+        const existing = entityMap.get(id);
+        entityMap.set(id, existing === undefined ? e : { ...existing, headcountCurrent: e.headcountCurrent ?? existing.headcountCurrent });
+      }
+    } catch {
+      // A page that will not resolve leaves size unknown, which scoring already
+      // treats as uncertainty. It must not fail the lookup.
+    }
   }
 
-  const internal = loadPeople(deps.db, 'internal');
+  // `profileTarget` goes first: it is the deepest record we have for the one
+  // person the whole lookup is about, and mergePeople gives the earlier side
+  // precedence on contested fields.
+  const externals = estimateSizes(
+    mergePeople([[profileTarget], deep, shallow]),
+    entityMap, deps.now, deps.functionShares,
+  );
+
+  // The target is guaranteed present: their own profile was folded into the
+  // external set, so this cannot fail for a merely incomplete roster.
+  const target = externals.find((p) => p.linkedinSlug === targetSlug);
+  if (!target) throw new Error(`target ${targetSlug} disappeared during normalisation`);
+
+  // Sized HERE, not at index time. Our people are indexed against our own
+  // company's entities, but the edge that decides a lookup is at the TARGET's
+  // company — whose size is only knowable now. Loading them pre-sized meant every
+  // affiliation at the target company kept `sizeEst: null` and fell into the
+  // unknown-size bucket, which is the one term that does the discriminating.
+  // Mohan Sundar's Layerup stint scored 0.92 through the script path and produced
+  // no path at all through the CLI for exactly this reason.
+  const internal = estimateSizes(loadPeople(deps.db, 'internal'), entityMap, deps.now, deps.functionShares);
+
+  // The entity used for MATCHING is taken from the target's own current-company
+  // affiliation, not from Apollo.
+  //
+  // Colleague edges at the target company are matched by entity id, so that id
+  // has to be the one the people's affiliations actually carry. Apollo discovers
+  // the company by domain (`company:domain:acme.com`) while a HarvestAPI position
+  // resolves it from its slug (`company:name:acme corp`); passing Apollo's id here
+  // matched nothing and silently produced no colleague edges at all. Taking it
+  // from the target's own affiliation guarantees agreement, because both sides of
+  // the comparison were normalized from the same provider.
+  //
+  // Headcount still comes from the entity map, which `companyEntities` populated
+  // under the domain, name and slug ids alike.
+  const targetAff = target.affiliations.find(
+    (a) => a.entityKind === 'company' && a.interval.end.kind === 'current',
+  );
+  const pathEntity: Entity =
+    (targetAff === undefined ? undefined : entityMap.get(targetAff.entityId)) ??
+    (targetAff === undefined
+      ? entity
+      : {
+          id: targetAff.entityId,
+          kind: 'company',
+          name: targetAff.entityNameRaw,
+          domain: entity.domain,
+          headcountCurrent: entity.headcountCurrent,
+          parentEntityId: null,
+          aliases: [],
+        });
 
   const paths = buildPaths({
     internal,
     target,
     targetColleagues: externals.filter((p) => p.id !== target.id),
-    entity,
+    entity: pathEntity,
     now: deps.now,
     ttlDays: deps.app.ttlDays,
     cfg: deps.cfg,

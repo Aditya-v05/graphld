@@ -221,10 +221,12 @@ describe('lookup — cost control', () => {
   it('enriches only the pruned shortlist, not the whole roster', async () => {
     const { deps, profileCalls } = makeDeps();
     await lookup(deps, opts);
-    expect(profileCalls).toHaveLength(1);
+    // Call 1 is the target's own profile; call 2 is the pruned shortlist.
+    expect(profileCalls).toHaveLength(2);
+    const shortlist = profileCalls[1]!;
     // The junior warehouse supervisor is pruned out.
-    expect(profileCalls[0]!.some((u) => u.includes('junior-9'))).toBe(false);
-    expect(profileCalls[0]!.some((u) => u.includes('sarah-chen-3'))).toBe(true);
+    expect(shortlist.some((u) => u.includes('junior-9'))).toBe(false);
+    expect(shortlist.some((u) => u.includes('sarah-chen-3'))).toBe(true);
   });
 
   it('reports how many eligible roster members the cap left unenriched', async () => {
@@ -386,8 +388,9 @@ describe('lookup — the whole-roster path for small companies', () => {
     const r = await lookup(deps, tinyOpts);
     expect(r.enrichment).toBe('whole_roster');
     expect(employeeCalls).toEqual([['https://www.linkedin.com/company/acme', 120]]);
-    // The point of the path: one actor run, not two.
-    expect(profileCalls).toEqual([]);
+    // The only per-profile scrape is the target's own, which is what frees the
+    // lookup from needing them to appear on any roster. No shortlist is scraped.
+    expect(profileCalls).toEqual([['https://www.linkedin.com/in/sarah-chen-3/']]);
   });
 
   it('finds a target Apollo never returned', async () => {
@@ -406,11 +409,25 @@ describe('lookup — the whole-roster path for small companies', () => {
     expect(r.skipped).toBe(0);
   });
 
-  it('still refuses to call an absent target "no path"', async () => {
-    // Present in neither source. This must escalate, not return an empty result:
-    // an empty result reads as "nobody can help", which is a different claim.
-    const { deps } = makeTinyDeps([ACME_PROFILES[1]]);
-    await expect(lookup(deps, tinyOpts)).rejects.toThrow(/was not found among/);
+  it('resolves a target that appears on no roster at all', async () => {
+    // The Ramco case, and the reason the target now comes from their own profile.
+    // Apollo caps a roster at 40 pages of 25, so Ramco Systems' 2,431 records are
+    // truncated to 1,000 and a genuine current employee is simply absent. That
+    // used to fail the whole lookup — reporting an auth problem, for a live
+    // session. The target's profile is already cached from company resolution.
+    const { deps } = makeTinyDeps([ACME_PROFILES[1]]); // roster excludes the target
+    const r = await lookup(deps, tinyOpts);
+    expect(r.target.linkedinSlug).toBe('sarah-chen-3');
+  });
+
+  it('still fails loudly when the target profile itself cannot be scraped', async () => {
+    // A person who cannot be scraped is a real error and must not read as
+    // "nobody can help", which is a different claim entirely.
+    const { deps } = makeTinyDeps([]);
+    (deps.harvest as unknown as { profiles: () => Promise<unknown[]> }).profiles = async () => [
+      { element: null, status: 404, error: 'Profile not found', query: tinyOpts.targetUrl },
+    ];
+    await expect(lookup(deps, tinyOpts)).rejects.toThrow(/could not scrape a profile/);
   });
 
   it('keeps the shortlist path for a company over the threshold', async () => {
@@ -418,6 +435,8 @@ describe('lookup — the whole-roster path for small companies', () => {
     const { deps, profileCalls } = makeDeps();
     const r = await lookup(deps, { ...opts, targetCompanyUrl: 'https://www.linkedin.com/company/acme' });
     expect(r.enrichment).toBe('shortlist');
-    expect(profileCalls.length).toBe(1);
+    // Two scrapes now: the target's own profile, then the pruned shortlist.
+    expect(profileCalls.length).toBe(2);
+    expect(profileCalls[0]).toEqual(['https://www.linkedin.com/in/sarah-chen-3/']);
   });
 });

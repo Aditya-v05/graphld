@@ -1,5 +1,5 @@
-import { normalizeEntityName } from '../entities.js';
 import { parseEndpoint } from '../normalize/dates.js';
+import { toCompanyDetails } from '../normalize/company.js';
 
 /**
  * Minimal shape of the two providers this module needs. Not the concrete
@@ -8,25 +8,28 @@ import { parseEndpoint } from '../normalize/dates.js';
  * cast.
  */
 export interface ResolveCompanyDeps {
-  harvest: { profiles(urls: string[]): Promise<unknown[]> };
-  apollo: { searchCompanies(name: string, opts?: { page?: number; perPage?: number }): Promise<unknown> };
+  harvest: {
+    profiles(urls: string[]): Promise<unknown[]>;
+    companyDetails(companyUrls: string[]): Promise<unknown[]>;
+  };
 }
 
-export type CompanyMatchBasis = 'linkedin_slug' | 'name' | 'none';
+export type CompanyMatchBasis = 'linkedin_page' | 'none';
 
 export interface ResolvedCompany {
   companyName: string;
   domain: string;
   companyUrl: string;
   /**
-   * `high`: the Apollo candidate was confirmed as the same company as the
-   * profile's employer, either by LinkedIn identity or exact normalized name.
-   * `low`: neither check matched anything Apollo returned, so the first
-   * candidate was used as a best guess — the caller should show this rather
-   * than index or look up against it silently.
+   * `high`: the company page linked from the profile itself was fetched, so the
+   * domain is LinkedIn's own answer for that exact company. `low`: the page did
+   * not resolve and only the profile's display name is known, which the caller
+   * should surface rather than index against silently.
    */
   confidence: 'high' | 'low';
   matchedBy: CompanyMatchBasis;
+  /** Employees per the company page, or null when the page did not resolve. */
+  headcount: number | null;
 }
 
 function asString(v: unknown): string | null {
@@ -123,47 +126,25 @@ function currentEmployer(profile: Record<string, unknown>): CurrentEmployer | nu
   return null;
 }
 
-interface CompanyCandidate {
-  name: string | null;
-  domain: string | null;
-  linkedinUrl: string | null;
-}
-
 /**
- * Apollo's `mixed_companies/search` candidates. Note `primary_domain`, not
- * `domain` — the people-search endpoint nests a company's domain under
- * `organization.domain`, but this endpoint's field is named differently, and
- * the two must not be confused (see docs/provider-shapes.md).
- */
-function companyCandidates(raw: unknown): CompanyCandidate[] {
-  const root = toRecord(raw);
-  return toArray(root['organizations']).map((r) => {
-    const o = toRecord(r);
-    return {
-      name: asString(o['name']),
-      domain: asString(o['primary_domain']),
-      linkedinUrl: asString(o['linkedin_url']),
-    };
-  });
-}
-
-/**
- * Derive a company (name, domain, LinkedIn url) from one LinkedIn profile.
+ * Derive a company (name, domain, headcount) from one LinkedIn profile.
  *
- * Two steps, both confirmed live (docs/provider-shapes.md):
+ * Two steps, both keyed on LinkedIn's own identifiers rather than on a name:
  *
- * 1. Scrape the one profile via HarvestAPI to get the current employer's name
- *    and LinkedIn url — cheap (~$0.004/profile) but carries no domain.
- * 2. Resolve that name to a domain via Apollo's company search, which returns
- *    several candidates for one name. Preferring the first blindly would
- *    frequently pick the wrong one, so candidates are ranked:
- *      - a candidate whose `linkedin_url` canonicalises to the same company
- *        slug as step 1's `companyLinkedinUrl` — an exact identity match,
- *        not a name-similarity guess;
- *      - failing that, a candidate whose normalized name equals the
- *        profile's employer name;
- *      - failing that, the first candidate, but with `confidence: 'low'` so
- *        a wrong guess is visible rather than silent.
+ * 1. Scrape the one profile to get the current employer's `companyLinkedinUrl` —
+ *    LinkedIn's canonical link to that exact company page.
+ * 2. Fetch that page for its `website` and `employeeCount`.
+ *
+ * This deliberately does not use Apollo's company-name search, which was the
+ * previous route and cannot find some of the best-known companies: "Brex" returns
+ * *PT BREXA Raya Indonesia* and *Brex Technologies LLC*, "ServiceNow" returns only
+ * its AI-research and early-careers sub-pages, "Monaco" returns *APM Monaco*, and
+ * "Huntd" returns *Huntd Recruit* — an Australian recruiting firm. Indexing the
+ * wrong company is silent and total, so a name search is not an acceptable way to
+ * establish identity. Following the profile's own link cannot pick a different
+ * company, only fail to resolve.
+ *
+ * See docs/provider-shapes.md for the measured comparison.
  */
 export async function resolveCompanyFromProfile(
   deps: ResolveCompanyDeps,
@@ -180,37 +161,40 @@ export async function resolveCompanyFromProfile(
     );
   }
 
-  const searchRaw = await deps.apollo.searchCompanies(employer.companyName);
-  const candidates = companyCandidates(searchRaw);
-  if (candidates.length === 0) {
-    throw new Error(`Apollo company search returned no candidates for "${employer.companyName}"`);
+  const pageUrl = employer.companyLinkedinUrl;
+  if (pageUrl === null) {
+    // A profile naming an employer with no link to its page. The name alone is
+    // not enough to establish a domain, and guessing one is how the wrong
+    // company gets indexed, so this is reported rather than resolved.
+    return {
+      companyName: employer.companyName,
+      domain: '',
+      companyUrl: '',
+      confidence: 'low',
+      matchedBy: 'none',
+      headcount: null,
+    };
   }
 
-  const targetSlug = canonicalCompanySlug(employer.companyLinkedinUrl);
-  const targetNameNorm = normalizeEntityName(employer.companyName);
-
-  let matchedBy: CompanyMatchBasis = 'none';
-  let match: CompanyCandidate | undefined;
-
-  if (targetSlug) {
-    match = candidates.find((c) => canonicalCompanySlug(c.linkedinUrl) === targetSlug);
-    if (match) matchedBy = 'linkedin_slug';
-  }
-  if (!match) {
-    match = candidates.find((c) => c.name !== null && normalizeEntityName(c.name) === targetNameNorm);
-    if (match) matchedBy = 'name';
-  }
-
-  const best = match ?? candidates[0]!;
-  if (!best.domain) {
-    throw new Error(`Apollo candidate "${best.name ?? employer.companyName}" has no primary_domain`);
+  const details = await deps.harvest.companyDetails([pageUrl]);
+  const d = details.length > 0 ? toCompanyDetails(details[0]) : null;
+  if (d === null || d.domain === null) {
+    return {
+      companyName: d?.name ?? employer.companyName,
+      domain: '',
+      companyUrl: pageUrl,
+      confidence: 'low',
+      matchedBy: 'none',
+      headcount: d?.headcount ?? null,
+    };
   }
 
   return {
-    companyName: best.name ?? employer.companyName,
-    domain: best.domain,
-    companyUrl: best.linkedinUrl ?? employer.companyLinkedinUrl ?? '',
-    confidence: match ? 'high' : 'low',
-    matchedBy,
+    companyName: d.name ?? employer.companyName,
+    domain: d.domain,
+    companyUrl: pageUrl,
+    confidence: 'high',
+    matchedBy: 'linkedin_page',
+    headcount: d.headcount,
   };
 }

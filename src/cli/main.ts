@@ -235,6 +235,22 @@ async function main(): Promise<void> {
       },
     );
     console.log(r.rendered);
+
+    // When nothing clears the floor, say what was considered and what came
+    // closest. "No strong path" alone is indistinguishable from a broken
+    // pipeline, which is exactly how a real bug went unnoticed here.
+    if (r.result.shown.length === 0) {
+      console.log(
+        `\n${r.result.totalConsidered} candidate path(s) were built and none reached the ` +
+          `display floor of ${app.displayFloor}.`,
+      );
+      for (const g of r.result.collapsed.slice(0, 8)) {
+        console.log(`  ${g.count} via ${g.entityName} (best ${g.topScore.toFixed(4)})`);
+      }
+      if (r.result.totalConsidered === 0) {
+        console.log('  no shared history was found between the indexed side and this target at all.');
+      }
+    }
     if (r.enrichment === 'whole_roster') {
       console.log('\n(small company: took every employee with full history in one fetch.)');
     }

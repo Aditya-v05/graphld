@@ -167,11 +167,20 @@ describe('indexCompany — orchestration', () => {
     expect(calls.filter((c) => c.startsWith('harvest.profiles'))).toHaveLength(1);
   });
 
-  it('enriches the deduplicated union of both indexers, not either alone', async () => {
+  it('scrapes only the people Apollo found that the roster missed', async () => {
     const { deps, calls } = makeDeps();
     await indexCompany(deps, opts);
-    // mira (both), dev (harvest only), only-in-apollo (apollo only) = 3
-    expect(calls.find((c) => c.startsWith('harvest.profiles'))).toBe('harvest.profiles:3');
+    // The company-employees roster already returns FULL histories, so re-scraping
+    // the people it covered buys nothing and costs a scrape each. Of mira (both),
+    // dev (roster only) and only-in-apollo (Apollo only), just the last needs a
+    // profile fetch. Indexing Brex the old way meant ~1000 redundant scrapes.
+    expect(calls.find((c) => c.startsWith('harvest.profiles'))).toBe('harvest.profiles:1');
+  });
+
+  it('still counts the full union for coverage, not just what it scraped', async () => {
+    const { deps } = makeDeps();
+    const { coverage } = await indexCompany(deps, opts);
+    expect(coverage.unionUrls).toBe(3);
   });
 
   it('persists people with the requested side', async () => {
@@ -246,14 +255,43 @@ describe('indexCompany — diagnostics', () => {
     expect(r.unresolvedEntities).toContain('tiny startup');
   });
 
-  it('no longer reports the indexed company itself as unresolved', async () => {
-    const { deps } = makeDeps();
-    const r = await indexCompany(deps, opts);
-    // Apollo supplies this one's domain, and the entity bridge registers it as an
-    // alias before Harvest normalisation, so both providers land on the same
-    // domain-derived id. Before the bridge, a domainless Harvest position produced
-    // company:name:ourco, split the employer in two, and lost its size estimate.
-    expect(r.unresolvedEntities).not.toContain('ourco');
+  it('resolves a company to the same id regardless of what Apollo returned', async () => {
+    // The property that replaced `bridgeEntityAliases`, and whose absence was a
+    // real bug. Bridging rewrote a Harvest position's entity id to Apollo's
+    // `company:domain:...` form, so identity depended on which alias map a
+    // particular run happened to build. Index and lookup are separate runs: our
+    // side was stored as `company:name:layerupai` while a later lookup resolved
+    // the same company to `company:domain:uselayerup.com`, and the CLI reported
+    // "no strong path" for a pair the scripts scored at 0.92. Every test missed
+    // it because tests normalize both sides in one call with one alias map.
+    const idsFor = async (organizationDomain: string | null): Promise<string[]> => {
+      const { deps } = makeDeps();
+      (deps.apollo as unknown as { searchAllPages: () => Promise<unknown> }).searchAllPages = async () => ({
+        responses: [{
+          people: APOLLO_RAW.people.map((p) => ({
+            ...p,
+            account: organizationDomain === null
+              ? { name: 'Ourco', estimated_num_employees: 480 }
+              : { name: 'Ourco', domain: organizationDomain, estimated_num_employees: 480 },
+          })),
+        }],
+        totalPages: 1, pagesFetched: 1, truncated: false,
+      });
+      await indexCompany(deps, opts);
+      // Distinct ids, since the question is identity, not how many people share it.
+      return [...new Set(
+        loadPeople(deps.db, 'internal')
+          .flatMap((p) => p.affiliations)
+          .filter((a) => a.entityNameRaw === 'Ourco')
+          .map((a) => a.entityId)
+          .filter((id) => id.startsWith('company:name:')),
+      )].sort();
+    };
+
+    const withDomain = await idsFor('ourco.com');
+    const withoutDomain = await idsFor(null);
+    expect(withDomain.length).toBeGreaterThan(0);
+    expect(withDomain).toEqual(withoutDomain);
   });
 
   it('gives every affiliation at the indexed company a size estimate', async () => {

@@ -7,7 +7,8 @@ const FAKE_RESOLVED: ResolvedCompany = {
   domain: 'resolved.com',
   companyUrl: 'https://www.linkedin.com/company/resolved-co',
   confidence: 'high',
-  matchedBy: 'linkedin_slug',
+  matchedBy: 'linkedin_page',
+  headcount: 640,
 };
 
 describe('resolveIndexTarget', () => {

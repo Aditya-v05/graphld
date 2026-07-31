@@ -5,7 +5,7 @@ import { DEFAULT_MAX_ROSTER_PAGES, mergeRosterPages, peopleSearchBody } from '..
 import type { HarvestClient } from '../providers/harvest.js';
 import type { LlmClient } from '../providers/llm.js';
 import { normalizeApolloPeople } from '../normalize/apollo.js';
-import { bridgeEntityAliases } from './entity-bridge.js';
+import { companyEntities } from '../normalize/company.js';
 import { defaultHarvestAccessors, normalizeHarvestProfiles } from '../normalize/harvest.js';
 import { mergePeople } from '../normalize/merge.js';
 import { estimateSizes } from '../normalize/unitsize.js';
@@ -26,6 +26,8 @@ export interface IndexDeps {
   fetchedAt: string;
   /** Ceiling on Apollo roster pages. See `config/app.toml`'s `apollo.max_roster_pages`. */
   maxRosterPages: number;
+  /** Ceiling on HarvestAPI company-employees rows. Defaults to 1000. */
+  maxRosterEmployees?: number;
   /**
    * Headcount share per function, for sizing `company_function` slices. From
    * `config/scoring.toml`'s `[entity.function_share]`.
@@ -127,8 +129,11 @@ export async function indexCompany(
   });
   assertNotEmpty(apolloNorm.people.length, `${opts.domain} Apollo roster`);
 
-  // Tier 2: HarvestAPI company-employees — authoritative profile URLs.
-  const harvestEmployees = await deps.harvest.companyEmployees(opts.companyUrl, 1000);
+  // Tier 2: HarvestAPI company-employees. Not merely a list of URLs — it returns
+  // each person's COMPLETE position and education history, confirmed on 20 of 20
+  // Huntd and 10 of 10 Layerup employees, one of them with 43 positions. That is
+  // what makes tier 3 below a top-up rather than a second full pass.
+  const harvestEmployees = await deps.harvest.companyEmployees(opts.companyUrl, deps.maxRosterEmployees ?? 1000);
   assertNotEmpty(harvestEmployees.length, `${opts.domain} HarvestAPI employees`);
 
   const apolloSlugs = slugSet(apolloNorm.people.map((p) => p.linkedinUrlRaw));
@@ -152,24 +157,57 @@ export async function indexCompany(
     apolloRosterTruncated: rosterPages.truncated,
   };
 
-  // Tier 3: deep enrichment, once, over the deduplicated union — never per-source.
-  const profilesRaw = await deps.harvest.profiles([...union].sort().map(profileUrlFor));
-  // Apollo discovered these with real domains; register them as aliases so a
-  // Harvest position with no domain resolves to the same id. See entity-bridge.
-  const aliases = bridgeEntityAliases(deps.aliases, apolloNorm.entities);
+  // Tier 3: enrich ONLY the people Apollo found that HarvestAPI's roster missed.
+  //
+  // Tier 2 already returned full histories, so re-scraping everyone it covered
+  // buys nothing and costs a per-profile scrape each. Indexing Brex this way
+  // meant roughly a thousand redundant scrapes for data already in hand. The
+  // deduplicated union is still the right *coverage* target; it is just that
+  // most of it arrives enriched already.
+  const needsScrape = [...apolloSlugs].filter((s) => !harvestSlugs.has(s)).sort();
+  const profilesRaw = needsScrape.length === 0
+    ? []
+    : await deps.harvest.profiles(needsScrape.map(profileUrlFor));
+  // The unmodified alias map, for the same reason as in `lookup`: an entity id
+  // must not depend on which alias map a particular run happened to build.
+  // Bridging Apollo's domain ids here stored our own company as
+  // `company:domain:gethuntd.com` while a later lookup resolved it from a slug to
+  // `company:name:huntd` — silently breaking the ex-colleague path, which is one
+  // of the strongest kinds there is. `companyEntities` supplies the headcount
+  // under every id spelling instead.
+  const aliases = deps.aliases;
 
-  const { people: harvestPeople } = await normalizeHarvestProfiles(profilesRaw, {
-    side: opts.side,
-    aliases,
-    llm: deps.llm,
-    fetchedAt: deps.fetchedAt,
-  });
+  // Both tiers of HarvestAPI data go through the same normalizer, so a roster row
+  // and a topped-up profile can never disagree about how a position is read.
+  const [rosterPeople, toppedUp] = await Promise.all([
+    normalizeHarvestProfiles(harvestEmployees, {
+      side: opts.side, aliases, llm: deps.llm, fetchedAt: deps.fetchedAt,
+    }),
+    normalizeHarvestProfiles(profilesRaw, {
+      side: opts.side, aliases, llm: deps.llm, fetchedAt: deps.fetchedAt,
+    }),
+  ]);
 
   // Harvest first: it carries dated history, and mergePeople gives the
   // harvest-preferred side precedence on every contested field.
-  const merged = mergePeople([harvestPeople, apolloNorm.people]);
+  const merged = mergePeople([rosterPeople.people, toppedUp.people, apolloNorm.people]);
 
+  // The indexed company's own headcount, from its LinkedIn page. Apollo's
+  // estimate is frequently absent — brex.com's people records carry no
+  // `organization` object at all — and a company with no headcount has every
+  // shared-employer edge scored with a neutral size factor.
   const entityMap = new Map<string, Entity>(apolloNorm.entities.map((e) => [e.id, e]));
+  try {
+    const details = await deps.harvest.companyDetails([opts.companyUrl]);
+    for (const [id, e] of companyEntities(details, aliases)) {
+      const existing = entityMap.get(id);
+      // The page is the authority on headcount; keep anything else Apollo knew.
+      entityMap.set(id, existing === undefined ? e : { ...existing, headcountCurrent: e.headcountCurrent });
+    }
+  } catch {
+    // A company page that will not resolve leaves size unknown, which scoring
+    // already treats as uncertainty. It must not fail the whole index.
+  }
   const withSizes: Person[] = estimateSizes(merged, entityMap, deps.now, deps.functionShares);
 
   saveEntities(deps.db, apolloNorm.entities);
