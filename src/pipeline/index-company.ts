@@ -5,7 +5,7 @@ import { DEFAULT_MAX_ROSTER_PAGES, mergeRosterPages, peopleSearchBody } from '..
 import type { HarvestClient } from '../providers/harvest.js';
 import type { LlmClient } from '../providers/llm.js';
 import { normalizeApolloPeople } from '../normalize/apollo.js';
-import { companyEntities } from '../normalize/company.js';
+import { applyApolloCounts, companyEntities } from '../normalize/company.js';
 import { defaultHarvestAccessors, normalizeHarvestProfiles } from '../normalize/harvest.js';
 import { mergePeople } from '../normalize/merge.js';
 import { estimateSizes } from '../normalize/unitsize.js';
@@ -199,7 +199,20 @@ export async function indexCompany(
   const entityMap = new Map<string, Entity>(apolloNorm.entities.map((e) => [e.id, e]));
   try {
     const details = await deps.harvest.companyDetails([opts.companyUrl]);
-    for (const [id, e] of companyEntities(details, aliases)) {
+    const fromPages = companyEntities(details, aliases);
+
+    // Apollo's current-employee count, preferred over LinkedIn's associated-member
+    // count for the same reason as in `lookup`.
+    const counts = new Map<string, number>();
+    for (const e of fromPages.values()) {
+      if (e.domain === null || counts.has(e.domain)) continue;
+      try {
+        const n = await deps.apollo.headcountForDomain(e.domain);
+        if (n !== null) counts.set(e.domain, n);
+      } catch { /* leave the LinkedIn figure */ }
+    }
+
+    for (const [id, e] of applyApolloCounts(fromPages, counts)) {
       const existing = entityMap.get(id);
       // The page is the authority on headcount; keep anything else Apollo knew.
       entityMap.set(id, existing === undefined ? e : { ...existing, headcountCurrent: e.headcountCurrent });

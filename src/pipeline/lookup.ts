@@ -3,7 +3,7 @@ import type { AppConfig } from '../config.js';
 import type { ScoringConfig } from '../score/config.js';
 import { DEFAULT_MAX_ROSTER_PAGES, mergeRosterPages, peopleSearchBody } from '../providers/apollo.js';
 import { normalizeApolloPeople } from '../normalize/apollo.js';
-import { companyEntities } from '../normalize/company.js';
+import { applyApolloCounts, companyEntities } from '../normalize/company.js';
 import { normalizeHarvestProfiles } from '../normalize/harvest.js';
 import { mergePeople } from '../normalize/merge.js';
 import { estimateSizes } from '../normalize/unitsize.js';
@@ -252,7 +252,22 @@ export async function lookup(
     if (opts.targetCompanyUrl !== undefined && opts.targetCompanyUrl !== null) urls.add(opts.targetCompanyUrl);
     try {
       const pages = urls.size === 0 ? [] : await deps.harvest.companyDetails([...urls].sort());
-      for (const [id, e] of companyEntities(pages, aliases)) {
+      const fromPages = companyEntities(pages, aliases);
+
+      // Apollo's current-employee count per domain, which beats LinkedIn's
+      // associated-member count by a wide margin on the one company counted
+      // directly: 708 against >= 664 enumerated, where LinkedIn said 2,182.
+      // Failures leave the LinkedIn figure in place rather than blanking the size.
+      const counts = new Map<string, number>();
+      const domains = [...new Set([...fromPages.values()].map((e) => e.domain).filter((d): d is string => d !== null))];
+      await Promise.all(domains.map(async (d) => {
+        try {
+          const n = await deps.apollo.headcountForDomain(d);
+          if (n !== null) counts.set(d, n);
+        } catch { /* leave the LinkedIn figure */ }
+      }));
+
+      for (const [id, e] of applyApolloCounts(fromPages, counts)) {
         const existing = entityMap.get(id);
         entityMap.set(id, existing === undefined ? e : { ...existing, headcountCurrent: e.headcountCurrent ?? existing.headcountCurrent });
       }

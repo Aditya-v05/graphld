@@ -130,6 +130,44 @@ export function toCompanyDetails(raw: unknown): CompanyDetails | null {
  * The returned map is keyed by entity id, so a later company never silently
  * displaces an earlier one under a shared key.
  */
+/**
+ * Apollo's current-employee count, keyed by bare domain, layered over the
+ * LinkedIn-derived entities.
+ *
+ * `total_entries` on a domain-filtered Apollo people search is the most accurate
+ * headcount measured. The search is current-employer-only — verified 25/25 and
+ * 12/12 of returned people have the queried domain as their current organisation —
+ * so it counts people rather than records. Against a direct count of HackerRank's
+ * roster it came within 7%: 708 against at least 664 actually enumerated, where
+ * LinkedIn's `employeeCount` said 2,182 and Apollo's own modelled
+ * `estimated_num_employees` said 360.
+ *
+ * `employeeCount` remains the fallback for companies Apollo does not cover. It is
+ * deliberately NOT applied as a numeric floor: it is essentially always the larger
+ * of the two, because it counts everyone who ever listed the company, so
+ * `max(total_entries, employeeCount)` would simply reinstate the inflated figure
+ * this exists to replace.
+ *
+ * The known weakness runs the other way. Apollo under-counts where its coverage is
+ * thin, which means small, young or non-US companies: 12 against 19 people actually
+ * counted at Huntd, and 5 against 10 at Layerup. Undersizing inflates scores, so
+ * this trade is only worth making because the segment the tool serves is companies
+ * of 100-1,000 and the enterprises they sell into, where Apollo's coverage is good
+ * and alumni inflation is severe.
+ */
+export function applyApolloCounts(
+  entities: Map<string, Entity>,
+  countsByDomain: Map<string, number>,
+): Map<string, Entity> {
+  if (countsByDomain.size === 0) return entities;
+  const out = new Map<string, Entity>();
+  for (const [id, e] of entities) {
+    const count = e.domain === null ? undefined : countsByDomain.get(e.domain);
+    out.set(id, count === undefined || count <= 0 ? e : { ...e, headcountCurrent: count });
+  }
+  return out;
+}
+
 export function companyEntities(raws: unknown[], aliases: AliasMap): Map<string, Entity> {
   const out = new Map<string, Entity>();
 

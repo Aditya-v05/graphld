@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { websiteToDomain, toCompanyDetails, companyEntities } from '../../src/normalize/company.js';
+import {
+  websiteToDomain, toCompanyDetails, companyEntities, applyApolloCounts,
+} from '../../src/normalize/company.js';
 
 /** The four live shapes, verbatim from harvestapi/linkedin-company. */
 const BREX = {
@@ -98,4 +100,50 @@ describe('companyEntities', () => {
     const m = companyEntities([null, 'nope', {}, BREX], {});
     expect(m.get('company:domain:brex.com')).toBeDefined();
   });
+});
+
+const HACKERRANK_PAGE = {
+  universalName: 'hackerrank', name: 'HackerRank',
+  website: 'https://www.hackerrank.com/', employeeCount: 2182,
+  employeeCountRange: { start: 201, end: 500 },
+};
+
+describe('applyApolloCounts', () => {
+  it('replaces the associated-member count with Apollo current-employee count', () => {
+    // Measured: Apollo 708 against >= 664 employees actually counted from the
+    // roster, where LinkedIn's employeeCount said 2182.
+    const out = applyApolloCounts(companyEntities([HACKERRANK_PAGE], {}), new Map([['hackerrank.com', 708]]));
+    for (const e of out.values()) expect(e.headcountCurrent).toBe(708);
+  });
+
+  it('does NOT apply employeeCount as a numeric floor', () => {
+    // employeeCount is essentially always the larger of the two, because it counts
+    // everyone who ever listed the company. max() would reinstate the 2182 this
+    // exists to replace, so the lower Apollo figure must win.
+    const out = applyApolloCounts(companyEntities([HACKERRANK_PAGE], {}), new Map([['hackerrank.com', 708]]));
+    for (const e of out.values()) expect(e.headcountCurrent).toBeLessThan(2182);
+  });
+
+  it('falls back to employeeCount when Apollo has no coverage', () => {
+    const out = applyApolloCounts(companyEntities([HACKERRANK_PAGE], {}), new Map());
+    for (const e of out.values()) expect(e.headcountCurrent).toBe(2182);
+  });
+
+  it('ignores a zero or negative count rather than blanking the size', () => {
+    for (const bad of [0, -5]) {
+      const out = applyApolloCounts(companyEntities([HACKERRANK_PAGE], {}), new Map([['hackerrank.com', bad]]));
+      for (const e of out.values()) expect(e.headcountCurrent).toBe(2182);
+    }
+  });
+
+  it('matches on domain, so an unrelated domain does not overwrite', () => {
+    const out = applyApolloCounts(companyEntities([HACKERRANK_PAGE], {}), new Map([['example.com', 9]]));
+    for (const e of out.values()) expect(e.headcountCurrent).toBe(2182);
+  });
+
+  it('is a no-op on an empty count map', () => {
+    const before = companyEntities([HACKERRANK_PAGE], {});
+    expect(applyApolloCounts(before, new Map())).toBe(before);
+  });
+
 });

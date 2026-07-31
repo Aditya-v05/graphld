@@ -239,6 +239,24 @@ export class ApolloClient {
    * company-name lookup can never collide with a people-roster page that
    * happens to serialise the same body.
    */
+  /**
+   * Current employees at a domain, from `pagination.total_entries`.
+   *
+   * The people search filters on CURRENT employer, verified 25/25 and 12/12, so
+   * this counts people rather than records. Returns null when Apollo has no
+   * coverage, which the caller must treat as "unknown" rather than zero.
+   */
+  async headcountForDomain(domain: string): Promise<number | null> {
+    const raw = (await this.search(peopleSearchBody({ domain, page: 1 }), `headcount ${domain}`)) as Record<
+      string,
+      unknown
+    >;
+    const pagination = raw['pagination'];
+    if (pagination === null || typeof pagination !== 'object') return null;
+    const total = (pagination as Record<string, unknown>)['total_entries'];
+    return typeof total === 'number' && Number.isFinite(total) && total > 0 ? Math.round(total) : null;
+  }
+
   async searchCompanies(name: string, opts?: { page?: number; perPage?: number }): Promise<unknown> {
     const body = companySearchBody({ name, ...(opts ?? {}) });
     return this.cachedRequest('apollo-companies', COMPANY_SEARCH_ENDPOINT, body, `company search: ${name}`);
