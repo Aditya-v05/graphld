@@ -91,7 +91,17 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
   const duration = selfDated
     ? 1
     : bucketFactor(c.overlap.months, cfg.entity.duration.buckets, cfg.entity.duration.above);
-  const gap = selfDated ? 1 : gapFactor(c.gapMonths, c.sizeEst, cfg);
+  // A positive overlap means the pair was simultaneous, so the gap factor is the
+  // `zero` row by definition — whatever `gapMonths` managed to return.
+  //
+  // It frequently returns null, because establishing separation needs one side's END
+  // and the other's START, and an end date is often missing. That null lands on the
+  // `untimed` row, which for a large entity is 0.02 — a 50x penalty aimed at
+  // affiliations with no dates at all. Two people who overlapped at university for 37
+  // months were being charged it: the overlap was computed fine from their known
+  // start dates, then the gap factor treated the same pair as undated. The gap factor
+  // exists to price SEQUENTIAL affiliations and must never touch an overlapping one.
+  const gap = selfDated ? 1 : gapFactor(c.overlap.months > 0 ? 0 : c.gapMonths, c.sizeEst, cfg);
 
   const funcRel = functionRelation(c.from.function?.value ?? null, c.to.function?.value ?? null, cfg);
   const fn = cfg.entity.function[funcRel];

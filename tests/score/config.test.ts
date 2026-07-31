@@ -216,3 +216,23 @@ describe('self-dated entity kinds', () => {
     ).toThrow();
   });
 });
+
+describe('gapFactor is never applied to an overlapping pair', () => {
+  it('charges the untimed penalty only when there is no overlap', () => {
+    // The bug: gapMonths needs one side's END and the other's START to establish
+    // separation, and an end date is often missing — so it returns null even for a
+    // pair whose overlap was computed successfully from known start dates. That null
+    // lands on the `untimed` row, 0.02 for a large entity: a 50x penalty aimed at
+    // affiliations with no dates at all. Two people who overlapped at university for
+    // 37 months were paying it.
+    expect(gapFactor(null, null, cfg)).toBe(cfg.gap.large.untimed);
+    expect(gapFactor(0, null, cfg)).toBe(cfg.gap.large.zero);
+    expect(cfg.gap.large.zero / cfg.gap.large.untimed).toBeGreaterThan(20);
+  });
+
+  it('keeps zero at 1.0 in every size band, so overlap is never penalised', () => {
+    for (const band of ['small', 'medium', 'large'] as const) {
+      expect(cfg.gap[band].zero, band).toBe(1);
+    }
+  });
+});
