@@ -23,6 +23,25 @@ adjacent_function_pairs = [
 # Parallel edges between the same pair combine by discounted noisy-OR (§8.1):
 # the strongest edge counts fully, each additional one less, because the
 # signals are correlated rather than independent.
+# Entity kinds whose identity already fixes the time window, so the window is not
+# re-derived from profile dates. "Y Combinator S21" and "Analyst Class of 2019"
+# name a specific cohort at a specific time: two members were present together by
+# definition, and their profile dates are redundant confirmation rather than the
+# evidence.
+#
+# Measured: real YC S21 profiles carry year-only dates, and overlapMonths
+# deliberately resolves year-only to its shortest possible span (December start,
+# January end), so genuine batchmates computed to ZERO months of overlap — the
+# 0.4 duration bucket plus an interval confidence near 0.40. Batchmates scored
+# 0.005. For these kinds duration, gap and interval confidence go neutral and
+# size does the discriminating, which is correct: a YC batch is a few hundred
+# founders against tens of thousands of alumni.
+#
+# `school` and `program` are deliberately NOT here. A university spans decades
+# and two alumni may never have overlapped, so the dates are the only thing that
+# distinguishes a classmate from a stranger.
+self_dated_kinds = ["accelerator_batch", "company_cohort", "fellowship"]
+
 [corroboration]
 edge_weights = [1.0, 0.7, 0.5, 0.35]
 max_edges = 4

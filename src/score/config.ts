@@ -2,10 +2,13 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'smol-toml';
 import { z } from 'zod';
 import type { EntityKind, Function_, FunctionShares } from '../types.js';
-import { FUNCTIONS } from '../types.js';
+import { ENTITY_KINDS, FUNCTIONS } from '../types.js';
 
 const FUNCTION_VALUES = [...FUNCTIONS] as [Function_, ...Function_[]];
 const FunctionSchema = z.enum(FUNCTION_VALUES);
+
+const ENTITY_KIND_VALUES = [...ENTITY_KINDS] as [EntityKind, ...EntityKind[]];
+const EntityKindSchema = z.enum(ENTITY_KIND_VALUES);
 
 const BucketRowSchema = z
   .object({ max: z.number().int().nonnegative(), factor: z.number().positive() })
@@ -45,6 +48,7 @@ const RawConfigSchema = z.object({
       max_edges: z.number().int().positive(),
     })
     .strict(),
+  self_dated_kinds: z.array(EntityKindSchema).readonly(),
   base: z
     .object({
       company: z.number().min(0).max(1),
@@ -177,6 +181,8 @@ export interface ScoringConfig {
   maxPathsPerChampion: number;
   adjacentFunctionPairs: Array<[Function_, Function_]>;
   corroboration: { edgeWeights: number[]; maxEdges: number };
+  /** Kinds whose identity fixes the time window; see config/scoring.toml. */
+  selfDatedKinds: readonly EntityKind[];
   base: BaseRates;
   entity: {
     size: BucketedFactor & { unknown: number };
@@ -239,6 +245,7 @@ export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
       edgeWeights: raw.corroboration.edge_weights,
       maxEdges: raw.corroboration.max_edges,
     },
+    selfDatedKinds: raw.self_dated_kinds,
     base: raw.base,
     entity: {
       size: { ...raw.entity.size },

@@ -69,8 +69,29 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
   }
 
   const size = c.sizeEst === null ? cfg.entity.size.unknown : bucketFactor(c.sizeEst, cfg.entity.size.buckets, cfg.entity.size.above);
-  const duration = bucketFactor(c.overlap.months, cfg.entity.duration.buckets, cfg.entity.duration.above);
-  const gap = gapFactor(c.gapMonths, c.sizeEst, cfg);
+
+  // A dated cohort states its own time window in its identity. "Y Combinator S21"
+  // IS a three-month window in summer 2021: two members were there together by
+  // definition of membership, so the dates on their profiles are redundant
+  // confirmation, not the evidence.
+  //
+  // Deriving a window from those dates anyway punishes twice over. Real S21
+  // profiles carry year-only dates, and `overlapMonths` deliberately resolves
+  // year-only to its shortest possible span — a December start against a January
+  // end — so a genuine batchmate pair computed to ZERO months of overlap, taking
+  // the shortest duration bucket (0.4) and an interval confidence near 0.40 from
+  // the year-only and unknown-end penalties. Batchmates who demonstrably know
+  // each other scored 0.005.
+  //
+  // So for these kinds duration and interval confidence go neutral, and the
+  // discriminating work falls where it belongs: on size. A YC batch is a few
+  // hundred founders; the alumni body around it is tens of thousands, and that
+  // ratio is what separates "same batch" from "both did YC".
+  const selfDated = cfg.selfDatedKinds.includes(kind);
+  const duration = selfDated
+    ? 1
+    : bucketFactor(c.overlap.months, cfg.entity.duration.buckets, cfg.entity.duration.above);
+  const gap = selfDated ? 1 : gapFactor(c.gapMonths, c.sizeEst, cfg);
 
   const funcRel = functionRelation(c.from.function?.value ?? null, c.to.function?.value ?? null, cfg);
   const fn = cfg.entity.function[funcRel];
@@ -82,7 +103,7 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
       ? cfg.entity.recency.unknown
       : bucketFactor(c.endedYearsAgo, cfg.entity.recency.buckets, cfg.entity.recency.above);
 
-  const intervalConfidence = c.overlap.confidence;
+  const intervalConfidence = selfDated ? 1 : c.overlap.confidence;
 
   const raw = base * size * duration * gap * fn * seniority * recency * intervalConfidence;
   const probability = Math.min(cfg.edgeClamp, raw);

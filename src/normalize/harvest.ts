@@ -17,6 +17,7 @@ import {
 } from '../entities.js';
 import { canonicalSlug, personId } from '../identity.js';
 import { parseEndpoint, parseInterval, parseYearRange } from './dates.js';
+import { matchAccelerator, parseBatchLabel } from './accelerator.js';
 import { inferRoles, type RoleFacts } from './roles.js';
 import type { LlmClient } from '../providers/llm.js';
 
@@ -310,6 +311,48 @@ function buildAffiliations(
     // history. Skipped outright rather than emitted and later filtered.
     if (isPlaceholderEntityName(companyName)) return;
 
+    // Same treatment when the accelerator is listed as an employer, which is how
+    // founders usually record it ("Y Combinator — Founder, W21").
+    const accel = matchAccelerator(companyName);
+    if (accel) {
+      const interval = parseInterval(acc.positionStart(pos), acc.positionEnd(pos));
+      const roleRaw = acc.positionTitle(pos) ?? '';
+      const accelId = resolveEntityId('organization', { name: accel.name }, opts.aliases);
+      affiliations.push({
+        entityId: accelId,
+        entityKind: 'organization',
+        entityNameRaw: accel.name,
+        roleRaw,
+        function: null,
+        seniority: null,
+        location: null,
+        sizeEst: accel.alumniSizeEst,
+        sizeBasis: 'kind_prior',
+        artifactKind: null,
+        interval,
+      });
+      const batch = parseBatchLabel(companyName, roleRaw, acc.positionDescription(pos));
+      if (batch !== null) {
+        affiliations.push({
+          entityId: childEntityId(accelId, 'accelerator_batch', batch),
+          entityKind: 'accelerator_batch',
+          entityNameRaw: `${accel.name} ${batch}`,
+          roleRaw,
+          function: null,
+          seniority: null,
+          location: null,
+          // Set here rather than derived by unitsize: an accelerator has no
+          // Entity record with a headcount to inherit from, and a batch size is
+          // a property of the programme, not a share of an alumni body.
+          sizeEst: accel.batchSizeEst,
+          sizeBasis: 'kind_prior',
+          artifactKind: null,
+          interval,
+        });
+      }
+      return;
+    }
+
     const companyId = resolveCompanyId(
       companyName,
       acc.positionCompanySlug(pos),
@@ -393,11 +436,58 @@ function buildAffiliations(
     const ed = toObject(raw);
     const school = acc.educationSchool(ed);
     if (!school) continue;
-    const schoolId = resolveEntityId('school', { name: school }, opts.aliases);
     const interval = eduInterval(ed, acc);
     const degree = acc.educationDegree(ed);
     const field = acc.educationField(ed);
     const roleRaw = [degree, field].filter((s): s is string => s !== null).join(', ');
+
+    // Accelerators appear here as often as in the experience section, which is
+    // how "Y Combinator" was resolving to a `school` and scoring below a shared
+    // university. It becomes an `organization` carrying its real (large) alumni
+    // size, plus an `accelerator_batch` child when a batch label is present.
+    // Sharing the accelerator is near-worthless — YC alumni number in the tens
+    // of thousands — while sharing the batch is one of the strongest signals
+    // available, so the size does the separating.
+    const accel = matchAccelerator(school);
+    if (accel) {
+      const accelId = resolveEntityId('organization', { name: accel.name }, opts.aliases);
+      affiliations.push({
+        entityId: accelId,
+        entityKind: 'organization',
+        entityNameRaw: accel.name,
+        roleRaw,
+        function: null,
+        seniority: null,
+        location: null,
+        sizeEst: accel.alumniSizeEst,
+        sizeBasis: 'kind_prior',
+        artifactKind: null,
+        interval,
+      });
+
+      const batch = parseBatchLabel(school, degree, field);
+      if (batch !== null) {
+        affiliations.push({
+          entityId: childEntityId(accelId, 'accelerator_batch', batch),
+          entityKind: 'accelerator_batch',
+          entityNameRaw: `${accel.name} ${batch}`,
+          roleRaw,
+          function: null,
+          seniority: null,
+          location: null,
+          // Set here rather than derived by unitsize: an accelerator has no
+          // Entity record with a headcount to inherit from, and a batch size is
+          // a property of the programme, not a share of an alumni body.
+          sizeEst: accel.batchSizeEst,
+          sizeBasis: 'kind_prior',
+          artifactKind: null,
+          interval,
+        });
+      }
+      continue;
+    }
+
+    const schoolId = resolveEntityId('school', { name: school }, opts.aliases);
 
     affiliations.push({
       entityId: schoolId,

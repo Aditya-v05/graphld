@@ -192,3 +192,27 @@ describe('function shares', () => {
     expect(() => writeAndLoad((raw) => raw.replace('engineering = 0.35\n', ''))).toThrow();
   });
 });
+
+describe('self-dated entity kinds', () => {
+  it('covers the cohort kinds whose identity fixes the window', () => {
+    // "Y Combinator S21" names a specific cohort at a specific time: two members
+    // were present together by definition of membership.
+    for (const k of ['accelerator_batch', 'company_cohort', 'fellowship']) {
+      expect(cfg.selfDatedKinds).toContain(k);
+    }
+  });
+
+  it('excludes school and program, where dates are the only evidence', () => {
+    // A university spans decades and two alumni may never have overlapped, so
+    // the dates are what separate a classmate from a stranger.
+    expect(cfg.selfDatedKinds).not.toContain('school');
+    expect(cfg.selfDatedKinds).not.toContain('program');
+    expect(cfg.selfDatedKinds).not.toContain('company');
+  });
+
+  it('rejects an unknown kind in the list', () => {
+    expect(() =>
+      writeAndLoad((raw) => raw.replace('"accelerator_batch"', '"accelerator_batches"')),
+    ).toThrow();
+  });
+});
