@@ -441,3 +441,55 @@ describe('normalizeHarvestProfiles — function slices', () => {
     if (fn) expect(fn.function?.value).not.toBe('other');
   });
 });
+
+describe('normalizeHarvestProfiles — placeholder employers', () => {
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'graphld-ph-')); });
+  afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+  async function affsFor(companyName: string) {
+    const llm = new LlmClient({
+      deployment: 'd', cache: new DiskCache(root), chat: async () => '{"results":[]}',
+    });
+    const { people } = await normalizeHarvestProfiles(
+      [{
+        id: 'ACoAPH', publicIdentifier: 'ph', linkedinUrl: 'https://www.linkedin.com/in/ph/',
+        firstName: 'P', lastName: 'H',
+        experience: [
+          { companyName, position: 'Consultant', startDate: { month: 'Jan', year: 2020 }, endDate: { text: 'Present' } },
+          { companyName: 'Realco', position: 'Engineer', startDate: { month: 'Jan', year: 2018 }, endDate: { month: 'Dec', year: 2019 } },
+        ],
+        education: [],
+      }],
+      { side: 'external', aliases: {}, llm, fetchedAt: '2026-07-31T00:00:00.000Z' },
+    );
+    return people[0]!.affiliations;
+  }
+
+  it('drops LinkedIn placeholder employers entirely', async () => {
+    // Two people who both picked "Self-employed" from a dropdown share no
+    // history, but it resolves to one entity id and matches like any employer.
+    // A real tier-2 run surfaced three candidates bridging on it.
+    for (const name of ['Self-employed', 'Freelance', 'Independent Contractor', 'Stealth Startup', 'Unemployed']) {
+      const affs = await affsFor(name);
+      expect(affs.some((a) => a.entityNameRaw === name)).toBe(false);
+    }
+  });
+
+  it('keeps the real employer on the same profile', async () => {
+    const affs = await affsFor('Self-employed');
+    expect(affs.some((a) => a.entityNameRaw === 'Realco')).toBe(true);
+  });
+
+  it('drops the function slice with it, not just the company', async () => {
+    // Otherwise "Self-employed engineering" survives as a matchable entity.
+    const affs = await affsFor('Self-employed');
+    expect(affs.some((a) => /self/i.test(a.entityId))).toBe(false);
+  });
+
+  it('does not drop a real company whose name merely contains a placeholder word', async () => {
+    // "Independent Bank" is a bank; only an exact normalized match is a placeholder.
+    const affs = await affsFor('Independent Bank Group');
+    expect(affs.some((a) => a.entityNameRaw === 'Independent Bank Group')).toBe(true);
+  });
+});

@@ -15,6 +15,64 @@ const LEGAL_SUFFIXES = [
   'holdings', 'group',
 ];
 
+/**
+ * LinkedIn placeholder employers, which are not entities at all.
+ *
+ * "Self-employed" is a dropdown option, not a company, so two people who both
+ * picked it share no history whatsoever — yet it resolves to one entity id and
+ * matches like any employer. A real tier-2 run surfaced three separate candidates
+ * bridging on `Self-employed`. They scored low enough not to show, but the size is
+ * unknowable (there is no company to count), so the neutral size factor applies,
+ * and at a plausible date overlap this would clear the display floor and present
+ * pure noise as shared history.
+ *
+ * "Stealth" and "Stealth Startup" belong here for the same reason: they name no
+ * company, and two founders in stealth are not colleagues.
+ *
+ * Matched after `normalizeEntityName`, so punctuation and legal suffixes are
+ * already gone by the time these strings are compared.
+ */
+const PLACEHOLDER_ENTITY_NAMES: ReadonlySet<string> = new Set([
+  'self employed',
+  'self employment',
+  'self',
+  'freelance',
+  'freelancer',
+  'independent',
+  'independent consultant',
+  'independent contractor',
+  'unemployed',
+  'career break',
+  'sabbatical',
+  'personal',
+  'personal projects',
+  'side projects',
+  'various',
+  'various clients',
+  'multiple',
+  'confidential',
+  'private',
+  'undisclosed',
+  'none',
+  'n a',
+  'retired',
+  'student',
+  'stealth',
+  'stealth startup',
+  'stealth mode',
+  'stealth mode startup',
+]);
+
+/**
+ * True when a name is a placeholder rather than an organisation. Callers skip the
+ * affiliation entirely: keeping it would add a matchable entity that carries no
+ * information, and dropping it loses nothing, since affiliations exist here only
+ * to be matched.
+ */
+export function isPlaceholderEntityName(raw: string): boolean {
+  return PLACEHOLDER_ENTITY_NAMES.has(normalizeEntityName(raw));
+}
+
 export function normalizeEntityName(raw: string): string {
   let s = raw.toLowerCase().trim();
   // Periods are dropped outright (not replaced with a space) so abbreviations

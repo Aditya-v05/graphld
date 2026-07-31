@@ -8,7 +8,13 @@ import type {
   SourceRef,
 } from '../types.js';
 import { currentEnd, unknownEndpoint } from '../types.js';
-import { childEntityId, normalizeEntityName, resolveEntityId, type AliasMap } from '../entities.js';
+import {
+  childEntityId,
+  isPlaceholderEntityName,
+  normalizeEntityName,
+  resolveEntityId,
+  type AliasMap,
+} from '../entities.js';
 import { canonicalSlug, personId } from '../identity.js';
 import { parseEndpoint, parseInterval, parseYearRange } from './dates.js';
 import { inferRoles, type RoleFacts } from './roles.js';
@@ -299,6 +305,11 @@ function buildAffiliations(
   const affiliations: Affiliation[] = [];
 
   positions.forEach(({ pos, companyName }, idx) => {
+    // A placeholder employer is not an entity: two people who both selected
+    // "Self-employed" share nothing, and matching on it presents noise as
+    // history. Skipped outright rather than emitted and later filtered.
+    if (isPlaceholderEntityName(companyName)) return;
+
     const companyId = resolveCompanyId(
       companyName,
       acc.positionCompanySlug(pos),
@@ -430,7 +441,7 @@ function buildAffiliations(
   for (const raw of volunteering) {
     const v = toObject(raw);
     const org = acc.volunteerOrg(v);
-    if (!org) continue;
+    if (!org || isPlaceholderEntityName(org)) continue;
     const orgId = resolveEntityId('organization', { name: org }, opts.aliases);
     affiliations.push({
       entityId: orgId,
