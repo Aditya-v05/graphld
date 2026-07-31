@@ -167,6 +167,23 @@ large  = { zero = 1.00, short = 0.08, medium = 0.05, long = 0.03, very_long = 0.
 # entirely rather than being run through it: a shared patent between two
 # people at a 40,000-person employer would be shredded by `f_size`, and
 # nothing else the model knows should be able to argue a shared patent down.
+# A LinkedIn recommendation: one person publicly vouching for another, by name.
+#
+# Scored as a floor rather than through the multiplier chain, for the same reason
+# artifacts are: this is not an inference from shared membership, it is a stated
+# fact about a relationship. Nobody writes a public recommendation for a stranger.
+#
+# Higher than any artifact floor because it is evidence about the RELATIONSHIP
+# itself, where a co-authored patent is evidence about a shared piece of work that
+# two people might have contributed to without ever speaking.
+#
+# `written` outranks `received`: our champion having written it means they chose to
+# vouch, which is a stronger signal of willingness to make an introduction than
+# having been vouched for.
+[recommendation]
+written  = 0.88
+received = 0.82
+
 [artifact]
 patent      = 0.88
 publication = 0.85

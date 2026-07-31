@@ -122,6 +122,36 @@ function asString(v: unknown): string | null {
 }
 
 /**
+ * Multi-part public suffixes where the registrable domain is the last THREE labels.
+ * Not exhaustive — a full answer needs the public-suffix list — but it covers the
+ * forms a company website actually uses, and a miss degrades to keeping one extra
+ * label rather than to a wrong domain.
+ */
+const COMPOUND_SUFFIXES = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au', 'co.nz',
+  'co.in', 'net.in', 'org.in', 'com.br', 'com.mx', 'com.ar', 'co.jp', 'or.jp',
+  'com.sg', 'com.hk', 'com.cn', 'co.za', 'com.tr', 'co.kr', 'com.my', 'co.il',
+]);
+
+/**
+ * A host reduced to its registrable domain, so a subdomain does not become the
+ * company's identity.
+ *
+ * Verified live: Microsoft's LinkedIn page gives `website: "https://news.microsoft.com"`,
+ * their newsroom. That produced `company:domain:news.microsoft.com` as Microsoft's
+ * entity id and would have made every Apollo lookup for Microsoft miss, since Apollo
+ * keys on the registrable domain. Companies routinely point this field at a
+ * newsroom, a careers site or a landing page.
+ */
+function registrableDomain(host: string): string {
+  const labels = host.split('.').filter((l) => l !== '');
+  if (labels.length <= 2) return labels.join('.');
+  const lastTwo = labels.slice(-2).join('.');
+  const keep = COMPOUND_SUFFIXES.has(lastTwo) ? 3 : 2;
+  return labels.slice(-keep).join('.');
+}
+
+/**
  * A LinkedIn `website` value reduced to a bare host.
  *
  * The field is free text a company typed into a form, so it arrives in every
@@ -149,7 +179,7 @@ export function websiteToDomain(raw: unknown): string | null {
   }
 
   host = host.toLowerCase().replace(/\.$/, '');
-  if (host.startsWith('www.')) host = host.slice(4);
+  host = registrableDomain(host);
   // A host with no dot is not a registrable domain — reject rather than emit a
   // token that would resolve to a bogus entity id.
   return host.includes('.') && !host.startsWith('.') && !host.endsWith('.') ? host : null;

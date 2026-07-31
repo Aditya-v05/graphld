@@ -147,3 +147,28 @@ describe('applyApolloCounts', () => {
   });
 
 });
+
+describe('websiteToDomain — subdomains', () => {
+  it('reduces a subdomain to the registrable domain', () => {
+    // Verified live: Microsoft's LinkedIn page points `website` at their newsroom,
+    // which made `news.microsoft.com` Microsoft's entity id and would have made
+    // every Apollo lookup for Microsoft miss, since Apollo keys on the registrable
+    // domain. Companies routinely point this field at a newsroom or careers site.
+    expect(websiteToDomain('https://news.microsoft.com')).toBe('microsoft.com');
+    expect(websiteToDomain('https://careers.example.com/jobs')).toBe('example.com');
+    expect(websiteToDomain('www.hackerrank.com')).toBe('hackerrank.com');
+  });
+
+  it('keeps three labels for a compound public suffix', () => {
+    // Taking the last two of "acme.co.uk" would yield "co.uk", which is nobody.
+    expect(websiteToDomain('https://www.acme.co.uk')).toBe('acme.co.uk');
+    expect(websiteToDomain('https://shop.acme.com.au')).toBe('acme.com.au');
+    expect(websiteToDomain('https://huntd.co.in')).toBe('huntd.co.in');
+  });
+
+  it('leaves an already-bare domain alone', () => {
+    for (const d of ['brex.com', 'gethuntd.com', 'ramco.com', 'uselayerup.com']) {
+      expect(websiteToDomain(`https://${d}/`)).toBe(d);
+    }
+  });
+});

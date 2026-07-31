@@ -109,14 +109,19 @@ export function rankPaths(paths: Path[], opts: RankOpts): RankedResult {
   const groups = new Map<string, CollapsedGroup>();
   for (const p of below) {
     const evidence = p.edges[0]!.evidence;
-    const existing = groups.get(evidence.entityId);
+    // A recommendation names no entity — it is a fact about two people, not about
+    // shared membership — so below-floor ones group under one heading rather than
+    // by employer.
+    const groupId = evidence.kind === 'recommendation' ? 'recommendation' : evidence.entityId;
+    const groupName = evidence.kind === 'recommendation' ? 'a LinkedIn recommendation' : evidence.entityName;
+    const existing = groups.get(groupId);
     if (existing) {
       existing.count += 1;
       if (p.score > existing.topScore) existing.topScore = p.score;
     } else {
-      groups.set(evidence.entityId, {
-        entityId: evidence.entityId,
-        entityName: evidence.entityName,
+      groups.set(groupId, {
+        entityId: groupId,
+        entityName: groupName,
         count: 1,
         topScore: p.score,
       });

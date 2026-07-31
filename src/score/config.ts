@@ -114,6 +114,12 @@ const RawConfigSchema = z.object({
       large: GapRowSchema,
     })
     .strict(),
+  recommendation: z
+    .object({
+      written: z.number().positive().max(1),
+      received: z.number().positive().max(1),
+    })
+    .strict(),
   artifact: z
     .object({
       patent: z.number().min(0).max(1),
@@ -199,6 +205,7 @@ export interface ScoringConfig {
     recency: BucketedFactor & { unknown: number };
   };
   gap: { small: GapRow; medium: GapRow; large: GapRow };
+  recommendation: { written: number; received: number };
   artifact: { patent: number; publication: number; project: number };
   colleague: {
     base: number;
@@ -266,6 +273,7 @@ export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
       medium: toGapRow(raw.gap.medium),
       large: toGapRow(raw.gap.large),
     },
+    recommendation: raw.recommendation,
     artifact: raw.artifact,
     colleague: {
       base: raw.colleague.base,

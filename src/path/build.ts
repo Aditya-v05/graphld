@@ -1,5 +1,6 @@
 import type { Edge, Entity, Path, Person, YearMonth } from '../types.js';
 import { findEntityCandidates } from '../match/entity.js';
+import { findRecommendationEdges } from '../match/recommendation.js';
 import { findInternalCandidates } from '../match/internal.js';
 import { scoreArtifact, scoreEntity } from '../score/entity.js';
 import { scoreColleague } from '../score/colleague.js';
@@ -78,6 +79,10 @@ export function combineEdges(edges: Edge[], cfg: ScoringConfig): Edge | null {
 function buildBridgeEdge(from: Person, to: Person, cfg: ScoringConfig, now: YearMonth): Edge | null {
   const candidates = findEntityCandidates(from, to, now);
   const edges = candidates.map((c) => (c.entityKind === 'artifact' ? scoreArtifact(c, cfg) : scoreEntity(c, cfg)));
+  // Recommendations join the same pool, so `combineEdges` sorts them in with
+  // everything else and the strongest evidence leads whatever kind it is. A public
+  // endorsement outranks any inference from shared membership, which is the point.
+  edges.push(...findRecommendationEdges(from, to, cfg));
   return combineEdges(edges, cfg);
 }
 

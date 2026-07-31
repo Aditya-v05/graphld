@@ -79,6 +79,24 @@ function summarizeColleagueEvidence(e: Extract<EdgeEvidence, { kind: 'colleague'
 }
 
 /**
+ * A recommendation names no entity and has no interval, so the line says what
+ * actually happened and nothing more. Direction matters to the reader: a champion
+ * who WROTE the recommendation chose to vouch, which is a stronger basis for asking
+ * them for an introduction than having been vouched for.
+ */
+function summarizeRecommendationEvidence(e: Extract<EdgeEvidence, { kind: 'recommendation' }>): string {
+  const parts: string[] = [];
+  parts.push(
+    e.direction === 'written'
+      ? 'Wrote a LinkedIn recommendation for them'
+      : 'Received a LinkedIn recommendation from them',
+  );
+  if (e.entityId !== null) parts.push(`while at ${e.entityId}`);
+  if (!e.textPresent) parts.push('no text');
+  return parts.join(' · ');
+}
+
+/**
  * One deterministic, human-readable line per edge evidence variant. Never
  * generated text — identical input always yields identical output. This is
  * the piece the rep actually reads; the score is only sort order (design
@@ -90,6 +108,8 @@ export function summarizeEvidence(evidence: EdgeEvidence): string {
       return summarizeEntityEvidence(evidence);
     case 'artifact':
       return summarizeArtifactEvidence(evidence);
+    case 'recommendation':
+      return summarizeRecommendationEvidence(evidence);
     case 'colleague':
       return summarizeColleagueEvidence(evidence);
   }

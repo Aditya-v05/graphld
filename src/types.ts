@@ -184,7 +184,7 @@ export interface Person {
   recommendations: Recommendation[];
 }
 
-export type EdgeKind = 'entity' | 'artifact' | 'colleague';
+export type EdgeKind = 'entity' | 'artifact' | 'colleague' | 'recommendation';
 
 export type EdgeEvidence =
   | {
@@ -210,6 +210,20 @@ export type EdgeEvidence =
       entityName: string;
       artifactKind: ArtifactKind;
       year: number | null;
+    }
+  | {
+      /**
+       * One person publicly wrote a LinkedIn recommendation for the other. Unlike
+       * every other edge this is not an inference from co-membership — it is an
+       * explicit, named, public endorsement, so it carries no size or interval.
+       */
+      kind: 'recommendation';
+      /** Which way it was written, from the champion's point of view. */
+      direction: 'written' | 'received';
+      /** The employer the recommendation names, when it names one. */
+      entityId: string | null;
+      /** Whether a body was present. The text itself is deliberately never stored. */
+      textPresent: boolean;
     }
   | {
       kind: 'colleague';
