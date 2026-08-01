@@ -42,7 +42,7 @@ import { fillMissingHeadcounts } from '../src/pipeline/fill-sizes.js';
 import { findBestPaths } from '../src/path/search.js';
 import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
-import { loadEntities, loadPeople } from '../src/store/people.js';
+import { loadEntities, loadPeople, saveEntities, savePeople } from '../src/store/people.js';
 import { openDb } from '../src/store/db.js';
 import { loadAliases, normalizeEntityName } from '../src/entities.js';
 import { loadAppConfig, requireEnv } from '../src/config.js';
@@ -313,6 +313,16 @@ if (belowFloorScores.length > 0) {
     lap(`    a floor of ${f} would admit ${sorted.filter((b) => b.best >= f).length} of these ${sorted.length}`);
   }
 }
+
+// Persist the bridges and the sized entities.
+//
+// Without this the people a run paid to discover are gone the moment it exits, so nothing
+// downstream can even show a bridge's LinkedIn url — the one thing needed to act on the
+// lead. `savePeople` pins `internal`, so writing these as external cannot demote one of
+// our own.
+savePeople(db, [...bridgesBySlug.values(), ...targetsBySlug.values()]);
+saveEntities(db, [...entityMap.values()]);
+lap(`persisted ${bridgesBySlug.size} bridge(s) and ${entityMap.size} entities`);
 
 mkdirSync(outDir, { recursive: true });
 const md: string[] = [
