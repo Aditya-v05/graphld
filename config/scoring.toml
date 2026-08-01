@@ -127,9 +127,26 @@ cohort_share = 0.02
 
 [entity.duration]
 # Whole months of overlap.
+#
+# SIX MONTHS IS A WORKING RELATIONSHIP, not a discount. The previous curve put 6 months at
+# 0.75 — a 25% penalty against neutral — and made TWELVE months the baseline for knowing
+# somebody. Half a year of standups, reviews and lunches makes two people colleagues, and
+# calling that sub-par was simply wrong.
+#
+# The low buckets were also absorbing MEASUREMENT NOISE rather than short relationships, which
+# makes the old harshness a double penalty. `overlapMonths` resolves a year-only endpoint to
+# its most conservative value — December for a start, January for an end — so a genuine
+# 24-month overlap written as "2019 to 2021" computes as 13 months AND takes an interval
+# confidence of 0.66. The uncertainty is already priced once; charging the shortened span
+# again as a duration penalty charges it twice. This is the same pathology that made real YC
+# batchmates score 0.005 before `self_dated_kinds` neutralised duration for cohorts, and for
+# ordinary employers it was never addressed.
+#
+# 2 months stays discounted, because that really is either a near-miss — one arriving as the
+# other left — or the measurement floor. Above that the curve reaches neutral quickly.
 buckets = [
-  { max = 2, factor = 0.4 },
-  { max = 8, factor = 0.75 },
+  { max = 2, factor = 0.55 },
+  { max = 6, factor = 0.95 },
   { max = 18, factor = 1.0 },
   { max = 36, factor = 1.25 },
 ]

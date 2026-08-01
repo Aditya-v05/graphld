@@ -266,3 +266,27 @@ describe('labelFixesWindow', () => {
     expect(labelFixesWindow(name)).toBe(false);
   });
 });
+
+describe('duration curve — six months is a relationship', () => {
+  const d = (m: number): number => bucketFactor(m, cfg.entity.duration.buckets, cfg.entity.duration.above);
+
+  it('does not penalise six months as sub-par', () => {
+    // The previous curve put 6 months at 0.75, a 25% penalty, and made TWELVE months the
+    // baseline for knowing somebody. Half a year of standups and reviews makes two people
+    // colleagues.
+    expect(d(6)).toBeGreaterThan(0.9);
+  });
+
+  it('still discounts a two-month overlap', () => {
+    // Two months is either a genuine near-miss — one arriving as the other left — or the
+    // measurement floor from year-only dates.
+    expect(d(2)).toBeLessThan(0.7);
+  });
+
+  it('rises monotonically and caps', () => {
+    expect(d(2)).toBeLessThan(d(6));
+    expect(d(6)).toBeLessThanOrEqual(d(12));
+    expect(d(12)).toBeLessThan(d(24));
+    expect(d(60)).toBe(d(240));
+  });
+});
