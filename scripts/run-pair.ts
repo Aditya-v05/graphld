@@ -21,7 +21,7 @@ import { DiskCache } from '../src/providers/cache.js';
 import { HarvestClient } from '../src/providers/harvest.js';
 import { LlmClient } from '../src/providers/llm.js';
 import { normalizeHarvestProfiles } from '../src/normalize/harvest.js';
-import { companyEntities, toCompanyDetails } from '../src/normalize/company.js';
+import { companyEntities, isInvestorFirm, toCompanyDetails } from '../src/normalize/company.js';
 import { estimateSizes } from '../src/normalize/unitsize.js';
 import { buildPaths } from '../src/path/build.js';
 import { rankPaths } from '../src/path/rank.js';
@@ -393,21 +393,34 @@ async function solveTarget(slug: string, targetRec: Record<string, unknown>): Pr
     for (const [url, why] of investorEmployers) {
       if (already.has(url.toLowerCase())) { lap(`     skip (already fetched) ${why}`); continue; }
       const page = pages.map(toCompanyDetails).find((d) => d !== null && d.slug !== null
-        && url.toLowerCase().includes(d.slug));
+        && url.toLowerCase().includes(d.slug)) ?? null;
       const size = page?.headcount ?? null;
+
+      // The employer must actually INVEST. Size alone kept Amphora (software), Mad Egg
+      // (a restaurant group), La Salle Finance Society (a student society) and Clarbi
+      // (consulting) — all small, none a fund whose partners share portfolio boards.
+      // Samaipata reports "Venture Capital and Private Equity"; they do not.
+      if (!isInvestorFirm(page)) {
+        lap(`     skip (${page?.industries[0] ?? 'unknown industry'}) ${why}`);
+        continue;
+      }
       if (size !== null && size > app.pruning.smallCompanyMax) {
-        lap(`     skip (${size} people, not a fund) ${why}`);
+        lap(`     skip (${size} people, too large to fetch) ${why}`);
         continue;
       }
       keep.push(url);
-      lap(`     expand ${why}${size === null ? '' : ` (${size} people)`}`);
+      lap(`     expand ${why} — ${page?.industries[0] ?? '?'}${size === null ? '' : `, ${size} people`}`);
     }
 
     if (keep.length > 0) {
       // ONE actor run for every remaining roster. Twelve separate runs took 781s;
       // an actor run costs a fixed startup regardless of payload and Apify queues
       // concurrent runs, so batching is the lever, not concurrency.
-      const rosters = await harvest.companyEmployees(keep, app.pruning.smallCompanyMax).catch(() => []);
+      // A per-company budget, not a shared one. The previous run reported exactly 250
+      // people against maxItems 250 — sitting on the cap, which means a large roster in
+      // the batch could have starved the small one that actually held the answer.
+      const budget = app.pruning.smallCompanyMax * keep.length;
+      const rosters = await harvest.companyEmployees(keep, budget).catch(() => []);
       const norm = await normalizeHarvestProfiles(rosters, { side: 'external', aliases, llm, fetchedAt });
       expanded.push(...norm.people.filter((p) => p.linkedinSlug !== slug));
       lap(`  tier 3: +${norm.people.length} people from ${keep.length} employer(s) in one run`);

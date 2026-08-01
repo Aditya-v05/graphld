@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  websiteToDomain, toCompanyDetails, companyEntities, applyApolloCounts,
+  websiteToDomain, toCompanyDetails, companyEntities, applyApolloCounts, isInvestorFirm,
 } from '../../src/normalize/company.js';
 
 /** The four live shapes, verbatim from harvestapi/linkedin-company. */
@@ -54,6 +54,7 @@ describe('toCompanyDetails', () => {
   it('reads the fields Apollo could not supply at all', () => {
     expect(toCompanyDetails(SERVICENOW)).toEqual({
       slug: 'servicenow', name: 'ServiceNow', domain: 'servicenow.com', headcount: 35296,
+      industries: [],
     });
   });
 
@@ -170,5 +171,51 @@ describe('websiteToDomain — subdomains', () => {
     for (const d of ['brex.com', 'gethuntd.com', 'ramco.com', 'uselayerup.com']) {
       expect(websiteToDomain(`https://${d}/`)).toBe(d);
     }
+  });
+});
+
+describe('isInvestorFirm', () => {
+  const page = (industries: string[], employeeCount = 34): unknown => ({
+    universalName: 'x', name: 'X', website: 'https://x.com/', employeeCount,
+    industries: industries.map((name) => ({ name })),
+  });
+
+  it('accepts a fund by its own industry label, including LinkedIn variants', () => {
+    // Samaipata's real label is "Venture Capital and Private Equity Principals". An
+    // exact-match set missed the trailing word and skipped the one fund that held the
+    // bridging board member, regressing the answer from 0.76 to nothing.
+    expect(isInvestorFirm(toCompanyDetails(page(['Venture Capital and Private Equity Principals'])))).toBe(true);
+    expect(isInvestorFirm(toCompanyDetails(page(['Venture Capital and Private Equity'])))).toBe(true);
+    for (const i of ['Private Equity', 'Investment Management', 'Investment Banking', 'Capital Markets', 'Asset Management']) {
+      expect(isInvestorFirm(toCompanyDetails(page([i]))), i).toBe(true);
+    }
+  });
+
+  it('rejects the small non-funds that a size-only gate let through', () => {
+    // All four passed the size check and contributed nothing: Amphora is software, Mad
+    // Egg a restaurant group, La Salle a student society, Clarbi consulting.
+    for (const i of [
+      'Software Development', 'Education', 'Business Consulting and Services', 'Restaurants',
+      'Hospitality', 'Non-profit Organizations', 'Technology, Information and Internet',
+      'Staffing and Recruiting',
+    ]) {
+      expect(isInvestorFirm(toCompanyDetails(page([i]))), i).toBe(false);
+    }
+  });
+
+  it('rejects banking and generic financial services', () => {
+    // Deliberately narrow: a bank employs thousands and its staff do not share
+    // portfolio boards, so admitting these reinstates the noise the gate removes.
+    for (const i of ['Financial Services', 'Banking', 'Insurance']) {
+      expect(isInvestorFirm(toCompanyDetails(page([i]))), i).toBe(false);
+    }
+  });
+
+  it('is case-insensitive and handles a missing or empty industry list', () => {
+    expect(isInvestorFirm(toCompanyDetails(page(['VENTURE CAPITAL AND PRIVATE EQUITY']))))
+      .toBe(true);
+    expect(isInvestorFirm(toCompanyDetails(page([])))).toBe(false);
+    expect(isInvestorFirm(toCompanyDetails({ universalName: 'x', name: 'X' }))).toBe(false);
+    expect(isInvestorFirm(null)).toBe(false);
   });
 });

@@ -122,11 +122,49 @@ export function functionSharesFrom(raw: unknown): Partial<Record<Function_, numb
   return out;
 }
 
+/**
+ * Industry phrases whose firms invest, and whose staff therefore plausibly sit on
+ * several portfolio boards.
+ *
+ * Matched as SUBSTRINGS, not exact strings. An exact set was tried first and it broke
+ * the very case this gate exists for: Samaipata's real label is "venture capital and
+ * private equity **principals**", and an exact set built from a sample missed it, so
+ * the one fund holding the bridging board member was skipped and the answer regressed
+ * from 0.76 to nothing. The sample itself was bad — it came from a guessed slug that
+ * resolved to a different company — but the lesson is the matching shape: LinkedIn's
+ * taxonomy has variants, and exact membership fails closed on the case that matters.
+ *
+ * Deliberately narrow all the same. "financial services", "banking" and "insurance" are
+ * absent: a bank employs thousands and its staff do not share portfolio boards, so
+ * admitting them reinstates the noise this replaces. Verified against the labels that a
+ * size-only gate let through — software development, education, business consulting,
+ * hospitality, non-profit, technology — none of which contain any phrase below.
+ */
+const INVESTOR_INDUSTRY_PHRASES: readonly string[] = [
+  'venture capital',
+  'private equity',
+  'investment management',
+  'investment banking',
+  'capital markets',
+  'asset management',
+];
+
+/**
+ * True for a company that invests, judged by its own LinkedIn industry labels. Used to
+ * decide whether expanding its roster could reveal a shared-investor route.
+ */
+export function isInvestorFirm(d: CompanyDetails | null): boolean {
+  if (d === null) return false;
+  return d.industries.some((i) => INVESTOR_INDUSTRY_PHRASES.some((phrase) => i.includes(phrase)));
+}
+
 /** A LinkedIn company page, reduced to the two fields that drive scoring. */
 export interface CompanyDetails {
   /** LinkedIn's `universalName`, i.e. the `/company/<slug>` segment. */
   slug: string | null;
   name: string | null;
+  /** LinkedIn's industry labels, lowercased. Used to tell a fund from its portfolio. */
+  industries: string[];
   /** Bare registrable domain, lowercased — `brex.com`, not `https://brex.com/`. */
   domain: string | null;
   headcount: number | null;
@@ -257,9 +295,19 @@ export function toCompanyDetails(raw: unknown): CompanyDetails | null {
   const slug = asString(o['universalName']);
   const name = asString(o['name']);
   if (slug === null && name === null) return null;
+  const industries: string[] = [];
+  const rawInds = o['industries'];
+  if (Array.isArray(rawInds)) {
+    for (const i of rawInds) {
+      const n = i !== null && typeof i === 'object' ? (i as Record<string, unknown>)['name'] : i;
+      if (typeof n === 'string' && n.trim() !== '') industries.push(n.trim().toLowerCase());
+    }
+  }
+
   return {
     slug: slug === null ? null : slug.toLowerCase(),
     name,
+    industries,
     domain: websiteToDomain(o['website']),
     headcount: headcountOf(o),
   };
