@@ -84,14 +84,33 @@ school            = 0.12
 # that is not there; deflating a small one merely buries a real path a little.
 # A wrong warm intro is worse than a missing one, so an unknown size now sits
 # just above the huge bucket rather than near the middle.
+# The ladder runs to six figures. It used to stop at 2,000 with a single `above`
+# factor of 0.45 for everything beyond — so a 2,001-person company and a
+# 139,212-person one were treated identically, which is the one comparison this
+# term exists to make. Measured consequence: a Cognizant pair sharing a
+# 139,212-person employer scored 0.42, high enough to read as a lead when the
+# honest answer is that two of 139,212 people have almost certainly never met.
+#
+# The extension continues the ladder's own slope rather than inventing one. Each
+# roughly 4x step in size already multiplied the factor by about 0.7 (10 -> 2.4,
+# 40 -> 2.0, 150 -> 1.5, 500 -> 1.0, 2000 -> 0.7), and that continues to 8k, 32k
+# and 128k. `above` is for the genuine giants — Accenture at 695,247, Citi's
+# 139,754 Apollo records — where a shared employer name is close to no evidence
+# at all.
+#
+# Nothing below 2,000 moves, which is deliberate: the paths that survived scrutiny
+# were a 608-person engineering org and Twitter at ~320, and they are untouched.
 buckets = [
   { max = 10, factor = 2.4 },
   { max = 40, factor = 2.0 },
   { max = 150, factor = 1.5 },
   { max = 500, factor = 1.0 },
   { max = 2000, factor = 0.7 },
+  { max = 8000, factor = 0.45 },
+  { max = 32000, factor = 0.28 },
+  { max = 128000, factor = 0.17 },
 ]
-above   = 0.45
+above   = 0.10
 unknown = 0.55
 
 [entity.duration]
