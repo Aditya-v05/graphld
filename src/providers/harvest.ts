@@ -125,11 +125,30 @@ export class HarvestClient {
    * confirm against the live probe in Task 8 and correct here if the observed
    * input schema differs.
    */
-  async companyEmployees(companyUrlOrDomain: string, maxItems: number): Promise<unknown[]> {
+  /**
+   * Company rosters. Accepts one company or many, and MANY GO IN ONE RUN.
+   *
+   * The actor's `companies` input has always been an array; this method used to hard-code
+   * a single-element one, which meant a roster per Apify run. That is the expensive
+   * shape: an actor run costs a fixed startup regardless of payload, and Apify queues
+   * concurrent runs, so `Promise.all` over twelve rosters took 781 seconds even though
+   * nothing in the client serialises. Batched, three companies came back in one run in
+   * 45 seconds with every person correctly attributable by `companyUniversalName`.
+   *
+   * `profiles` and `companyDetails` were batched for exactly this reason from the start;
+   * this was the one call left behind.
+   *
+   * Urls are deduplicated and sorted so the same set in a different order is a cache hit
+   * rather than a second paid run.
+   */
+  async companyEmployees(companyUrlOrDomain: string | string[], maxItems: number): Promise<unknown[]> {
+    const list = typeof companyUrlOrDomain === 'string' ? [companyUrlOrDomain] : companyUrlOrDomain;
+    const unique = [...new Set(list.filter((u) => u.trim() !== ''))].sort();
+    if (unique.length === 0) return [];
     return this.runActor(
       ACTOR_COMPANY_EMPLOYEES,
-      { companies: [companyUrlOrDomain], maxItems },
-      `${companyUrlOrDomain} employees`,
+      { companies: unique, maxItems },
+      unique.length === 1 ? `${unique[0]!} employees` : `${unique.length} company rosters`,
     );
   }
 

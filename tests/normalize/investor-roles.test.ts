@@ -116,3 +116,33 @@ describe('inferRoles — the LLM must not reinstate a rank the rules withheld', 
     expect(out[0]!.seniority?.value).toBe('ic');
   });
 });
+
+describe('fund titles the first version missed', () => {
+  it('recognises the abbreviations and fund-manager forms', () => {
+    // Conor Sheridan is "GP" at FAT Capital and "Fund Manager" at Davy. Both were
+    // unrecognised, so a fund principal looked like an ordinary employee.
+    for (const r of [
+      'GP', 'LP', 'Fund Manager', 'Fund Partner', 'Investment Director',
+      'Investment Manager', 'Investment Principal', 'Venture Partner', 'Venture Capital',
+      'Partner', 'Founding Partner', 'Operating Partner', 'Pre-Seed Investor',
+      'Series A Investor', 'Growth Investor', 'Board Observer',
+    ]) {
+      expect(isInvestorRole(r), r).toBe(true);
+    }
+  });
+
+  it('does not call a go-to-market partnerships job an investment role', () => {
+    // Admitting bare "partner" was necessary — a fund's staff are "Partner at
+    // Samaipata", not "General Partner" — but it collides with a whole family of
+    // sales titles, and calling a Channel Partner Manager an investor is worse than
+    // missing a real investor.
+    for (const r of [
+      'Partner Manager', 'Partnerships Lead', 'Partnership Marketing Manager',
+      'Channel Partner Manager', 'Strategic Partner Manager', 'Alliances Partner',
+      'Technology Partner Manager', 'Reseller Partner Lead', 'Ecosystem Partner Director',
+      'Partner Success Manager', 'Oracle Strategic Partnerships Lead',
+    ]) {
+      expect(isInvestorRole(r), r).toBe(false);
+    }
+  });
+});

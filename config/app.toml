@@ -39,7 +39,11 @@ max_enrich = 80
 #
 # It also covers better. Apollo knew 1 person at Huntd against Harvest's 20,
 # and 5 at Layerup against Harvest's 10.
-small_company_max = 120
+# Raised from 120 after it cost a real path by two people: Nory has 122 employees, so
+# a tier-2 roster fetch that would have surfaced the bridging board member was skipped
+# over a two-person margin. The fetch runs at roughly one profile per second, so this
+# is a time budget — 250 is about four minutes worst case.
+small_company_max = 250
 
 [pacing]
 min_delay_ms = 1500

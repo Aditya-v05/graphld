@@ -21,10 +21,12 @@ import { DiskCache } from '../src/providers/cache.js';
 import { HarvestClient } from '../src/providers/harvest.js';
 import { LlmClient } from '../src/providers/llm.js';
 import { normalizeHarvestProfiles } from '../src/normalize/harvest.js';
-import { companyEntities } from '../src/normalize/company.js';
+import { companyEntities, toCompanyDetails } from '../src/normalize/company.js';
 import { estimateSizes } from '../src/normalize/unitsize.js';
 import { buildPaths } from '../src/path/build.js';
 import { rankPaths } from '../src/path/rank.js';
+import { findBestPaths } from '../src/path/search.js';
+import { isInvestorRole } from '../src/normalize/roles.js';
 import { chooseEnrichment } from '../src/pipeline/lookup.js';
 import { renderResult, type NameLookup } from '../src/path/render.js';
 import { canonicalSlug } from '../src/identity.js';
@@ -143,6 +145,15 @@ lap(`${targetRecs.length} target(s): ${targetRecs.map((t) => t.slug).join(', ')}
  * also makes the two sides directly intersectable: the slug is LinkedIn's own
  * identifier, so it needs no name matching and no alias resolution.
  */
+/**
+ * Every company-page url seen in the raw data, keyed by normalized company name.
+ *
+ * Needed because a normalized `Affiliation` keeps only a resolved entity id, not the
+ * url it came from — and tier 3 has to fetch an investor's EMPLOYER roster, which
+ * means turning a company name back into a page url.
+ */
+const urlByCompanyName = new Map<string, string>();
+
 function companyPagesOf(raws: unknown[]): Map<string, { url: string; name: string }> {
   const out = new Map<string, { url: string; name: string }>();
   for (const raw of raws) {
@@ -155,7 +166,10 @@ function companyPagesOf(raws: unknown[]): Map<string, { url: string; name: strin
         const slug = /\/company\/([^/?;]+)/i.exec(url)?.[1]?.toLowerCase();
         if (!slug || out.has(slug)) continue;
         const nm = pos['companyName'];
-        out.set(slug, { url: url.trim(), name: typeof nm === 'string' ? nm : slug });
+        const label = typeof nm === 'string' ? nm : slug;
+        out.set(slug, { url: url.trim(), name: label });
+        const key = normalizeEntityName(label);
+        if (key !== '' && !urlByCompanyName.has(key)) urlByCompanyName.set(key, url.trim());
       }
     }
   }
@@ -204,6 +218,10 @@ lap(`resolved ${companyRaw.length}/${wanted.size} company page(s)`);
   }
 }
 
+/** Hop ceiling. Bounds work only — every edge probability is below 1, so a longer
+ * path scores lower on its own and the display floor prunes the merely-long. */
+const MAX_HOPS = 4;
+
 interface TargetOutcome {
   slug: string;
   name: string;
@@ -211,7 +229,7 @@ interface TargetOutcome {
   result: ReturnType<typeof rankPaths>;
   names: NameLookup;
   paths: ReturnType<typeof buildPaths>;
-  tier: 1 | 2;
+  tier: 1 | 2 | 3;
 }
 
 async function solveTarget(slug: string, targetRec: Record<string, unknown>): Promise<TargetOutcome | null> {
@@ -296,7 +314,8 @@ async function solveTarget(slug: string, targetRec: Record<string, unknown>): Pr
   };
 
   let out = solve([]);
-  let tier: 1 | 2 = 1;
+  let tier: 1 | 2 | 3 = 1;
+  let tier2Colleagues: Person[] = [];
   lap(`${target.name} @ ${employer.name}: tier 1 — ${out.paths.length} direct, ${out.result.shown.length} above floor`);
 
   // TIER 2 — only when no direct path exists, and only when there is a current
@@ -321,9 +340,102 @@ async function solveTarget(slug: string, targetRec: Record<string, unknown>): Pr
     const raw = await harvest.companyEmployees(employer.url, app.pruning.smallCompanyMax);
     const norm = await normalizeHarvestProfiles(raw, { side: 'external', aliases, llm, fetchedAt });
     const colleagues = norm.people.filter((pp) => pp.linkedinSlug !== slug);
+    tier2Colleagues = colleagues;
     out = solve(colleagues);
     tier = 2;
     lap(`  tier 2 — ${colleagues.length} colleagues, ${out.paths.length} candidates, ${out.result.shown.length} above floor`);
+  }
+
+  // TIER 3 — expand the graph through investors, then search for paths of any length.
+  //
+  // The bounded expansion. Someone holding an investment or board seat is a member of
+  // a fund, and a fund's other partners sit on other portfolio boards — which is a
+  // genuine warm route that no amount of searching finds, because the fund's staff
+  // are in no roster we fetch. Measured: Íñigo Laucirica is in Enginy's roster as
+  // "Seed Investor @ Enginy", his employer is Samaipata, and Samaipata's Luis Garay
+  // is a "Board Member @ Nory" — the exact bridge to Nory's founder.
+  //
+  // Only the EMPLOYERS of investor-role holders are expanded, never every company in
+  // every history. That keeps the fetch count proportional to the number of investors
+  // we already hold rather than to the size of the graph.
+  const investorEmployers = new Map<string, string>();
+  for (const p of [...ourNorm.people, target]) {
+    const isInvestor = p.affiliations.some(
+      (a) => a.entityKind === 'company_cohort' && /investors and board/i.test(a.entityId),
+    );
+    if (!isInvestor) continue;
+    // Their employer is a current company that is NOT one they merely invested in.
+    for (const a of p.affiliations) {
+      if (a.entityKind !== 'company' || a.interval.end.kind !== 'current') continue;
+      if (isInvestorRole(a.roleRaw)) continue;
+      const url = urlByCompanyName.get(normalizeEntityName(a.entityNameRaw)) ?? null;
+      if (url !== null && !investorEmployers.has(url)) investorEmployers.set(url, `${p.name} @ ${a.entityNameRaw}`);
+    }
+  }
+
+  // Colleagues already fetched in tier 2, if it ran, are reused rather than refetched.
+  const expanded: Person[] = [...tier2Colleagues];
+  if (investorEmployers.size > 0) {
+    // Gate the fetch on what the employer actually IS, not merely on employing
+    // somebody with a board seat. The first version expanded all twelve candidates,
+    // including Endeavor and YPO — a global nonprofit and a CEO membership network,
+    // neither of them a fund whose partners share portfolio boards. They contributed
+    // nothing and dominated the 781-second runtime.
+    //
+    // Two conditions, both cheap. The page must be small enough that we would fetch
+    // its roster at all, which is what `small_company_max` already means and which a
+    // fund passes (Samaipata is 34) while a global network does not. And it must not
+    // be a company already in the graph, which skips our own employer and the
+    // target's.
+    const pages = await harvest.companyDetails([...investorEmployers.keys()]);
+    const already = new Set([ourEmployer!.url, employer.url].map((u) => u.toLowerCase()));
+    const keep: string[] = [];
+    for (const [url, why] of investorEmployers) {
+      if (already.has(url.toLowerCase())) { lap(`     skip (already fetched) ${why}`); continue; }
+      const page = pages.map(toCompanyDetails).find((d) => d !== null && d.slug !== null
+        && url.toLowerCase().includes(d.slug));
+      const size = page?.headcount ?? null;
+      if (size !== null && size > app.pruning.smallCompanyMax) {
+        lap(`     skip (${size} people, not a fund) ${why}`);
+        continue;
+      }
+      keep.push(url);
+      lap(`     expand ${why}${size === null ? '' : ` (${size} people)`}`);
+    }
+
+    if (keep.length > 0) {
+      // ONE actor run for every remaining roster. Twelve separate runs took 781s;
+      // an actor run costs a fixed startup regardless of payload and Apify queues
+      // concurrent runs, so batching is the lever, not concurrency.
+      const rosters = await harvest.companyEmployees(keep, app.pruning.smallCompanyMax).catch(() => []);
+      const norm = await normalizeHarvestProfiles(rosters, { side: 'external', aliases, llm, fetchedAt });
+      expanded.push(...norm.people.filter((p) => p.linkedinSlug !== slug));
+      lap(`  tier 3: +${norm.people.length} people from ${keep.length} employer(s) in one run`);
+    }
+  }
+
+  if (expanded.length > 0) {
+    const entityMap = new Map<string, Entity>(companyMap);
+    const internal = estimateSizes(ourNorm.people, entityMap, now, cfg.entity.functionShare);
+    const inter = estimateSizes(expanded, entityMap, now, cfg.entity.functionShare);
+    const ext = estimateSizes([target], entityMap, now, cfg.entity.functionShare);
+    const deep = findBestPaths({
+      internal, intermediates: inter, target: ext[0]!, cfg, now, maxHops: MAX_HOPS,
+    });
+    if (deep.length > 0) {
+      const ranked = rankPaths(deep, {
+        floor: app.displayFloor, limit: app.defaultLimit,
+        suppress: new Map(), maxPerChampion: cfg.maxPathsPerChampion,
+      });
+      const names: NameLookup = new Map<string, string>();
+      for (const pp of [...internal, ...inter, ...ext]) names.set(pp.id, pp.name);
+      lap(`  tier 3: ${deep.length} candidates over <=${MAX_HOPS} hops, ${ranked.shown.length} above floor`);
+      // Keep whichever search produced the warmer answer.
+      const bestSoFar = out.result.shown[0]?.score ?? 0;
+      if ((ranked.shown[0]?.score ?? 0) > bestSoFar) {
+        return { slug, name: target.name, companyName: employer.name, result: ranked, names, paths: deep, tier: 3 };
+      }
+    }
   }
 
   return {

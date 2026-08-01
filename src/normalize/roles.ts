@@ -118,7 +118,18 @@ export const INVESTOR_GROUP_SIZE_HINT = 12;
  * the founders.
  */
 const INVESTOR_ROLE_RE =
-  /\b(?:seed\s+)?investor\b|\bangel\b|\bboard\s+(?:member|observer|director|of\s+directors)\b|\badvisory\s+board\b|\b(?:venture|general|managing|limited)\s+partner\b|\badvisor\b|\badviser\b/i;
+  /\b(?:pre-?seed|seed|series\s+[a-z]|growth|angel)?\s*investor\b|\bangel\b|\bboard\s+(?:member|observer|director|of\s+directors)\b|\badvisory\s+board\b|\bpartner\b|\bgp\b|\blp\b|\bfund\s+(?:manager|partner)\b|\binvestment\s+(?:manager|director|partner|principal)\b|\bventure\s+(?:capital|partner)\b|\badvisor\b|\badviser\b/i;
+
+/**
+ * Titles that contain "partner" while describing a sales or alliances job.
+ *
+ * `partner` had to be admitted on its own, because it is the single most common
+ * venture-capital title — a fund's staff are "Partner at Samaipata", not "General
+ * Partner". But it collides with an entire family of go-to-market roles, and calling
+ * a Channel Partner Manager an investor would be worse than missing a real one.
+ */
+const PARTNERSHIP_JOB_RE =
+  /\bpartner(?:ship)?s?\s+(?:manager|lead|director|marketing|sales|success|operations|development|enablement|specialist|account)\b|\b(?:channel|alliance|alliances|strategic|technology|solution|solutions|referral|reseller|integration|ecosystem)\s+partner/i;
 
 /**
  * True for a position that is an investment or governance relationship rather than
@@ -126,6 +137,7 @@ const INVESTOR_ROLE_RE =
  * an individual contributor.
  */
 export function isInvestorRole(roleRaw: string): boolean {
+  if (PARTNERSHIP_JOB_RE.test(roleRaw)) return false;
   return INVESTOR_ROLE_RE.test(roleRaw);
 }
 export const ROTATIONAL_PROGRAM_SIZE_HINT = 40;
