@@ -4,6 +4,7 @@ import type { Edge } from '../../src/types.js';
 import { loadScoringConfig } from '../../src/score/config.js';
 import { buildPaths, combineEdges, pathCost } from '../../src/path/build.js';
 import { affiliation, edge as edgeFixture, entity, entityEvidence, NOW, person } from './fixtures.js';
+import { findBestPaths } from '../../src/path/search.js';
 
 const cfg = loadScoringConfig();
 const TTL_DAYS = 30;
@@ -429,5 +430,45 @@ describe('combineEdges', () => {
     const weights = cfg.corroboration.edgeWeights;
     expect(weights[0]).toBeGreaterThan(weights[1]!);
     expect(weights[1]).toBeGreaterThan(weights[2]!);
+  });
+});
+
+describe('extra hop penalty', () => {
+  // An earlier note argued no penalty was needed, because every probability is below 1 so
+  // extra hops already multiply the score down. Right about the arithmetic, wrong question:
+  // the product prices "do they know each other", not "will this introduction happen". A
+  // two-hop path needs two separate asks and each handoff drops out independently.
+  it('is configured below 1, so an extra hop costs something', () => {
+    expect(cfg.extraHopPenalty).toBeGreaterThan(0);
+    expect(cfg.extraHopPenalty).toBeLessThan(1);
+  });
+
+  it('leaves a one-hop path untouched', () => {
+    // The first hop is free, so this change can only reorder multi-hop routes downward — it
+    // cannot alter any direct path that was already scored.
+    const target = person({ id: 't', affiliations: [affiliation({ entityId: 'company:domain:acme.com', sizeEst: 40 })] });
+    const mine = person({ id: 'm', side: 'internal', affiliations: [affiliation({ entityId: 'company:domain:acme.com', sizeEst: 40 })] });
+    const paths = findBestPaths({ internal: [mine], intermediates: [], target, cfg, now: NOW, maxHops: 1 });
+    expect(paths).toHaveLength(1);
+    const edge = paths[0]!.edges[0]!;
+    expect(paths[0]!.score).toBeCloseTo(edge.probability, 12);
+  });
+
+  it('charges a two-hop path exactly one penalty', () => {
+    const target = person({ id: 't', affiliations: [affiliation({ entityId: 'company:domain:mid.com', sizeEst: 40 })] });
+    const bridge = person({
+      id: 'b',
+      affiliations: [
+        affiliation({ entityId: 'company:domain:mid.com', sizeEst: 40 }),
+        affiliation({ entityId: 'company:domain:ours.com', sizeEst: 40 }),
+      ],
+    });
+    const mine = person({ id: 'm', side: 'internal', affiliations: [affiliation({ entityId: 'company:domain:ours.com', sizeEst: 40 })] });
+    const paths = findBestPaths({ internal: [mine], intermediates: [bridge], target, cfg, now: NOW, maxHops: 2 });
+    expect(paths).toHaveLength(1);
+    const product = paths[0]!.edges.reduce((s, e) => s * e.probability, 1);
+    expect(paths[0]!.edges).toHaveLength(2);
+    expect(paths[0]!.score).toBeCloseTo(product * cfg.extraHopPenalty, 12);
+    expect(paths[0]!.score).toBeLessThan(product);
   });
 });

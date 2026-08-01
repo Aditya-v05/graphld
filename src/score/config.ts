@@ -63,6 +63,7 @@ const RawConfigSchema = z.object({
       organization: z.number().min(0).max(1),
     })
     .strict(),
+  path: z.object({ extra_hop_penalty: z.number().positive().max(1) }).strict(),
   entity: z
     .object({
       size: BucketsSchema.extend({ unknown: z.number().positive(), cohort_share: z.number().positive().max(1) }).strict(),
@@ -191,6 +192,8 @@ export interface ScoringConfig {
   version: string;
   edgeClamp: number;
   maxPathsPerChampion: number;
+  /** Multiplier per hop beyond the first. Prices the handoff, not the acquaintance. */
+  extraHopPenalty: number;
   adjacentFunctionPairs: Array<[Function_, Function_]>;
   corroboration: { edgeWeights: number[]; maxEdges: number };
   /** Kinds whose identity fixes the time window; see config/scoring.toml. */
@@ -254,6 +257,7 @@ export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
     version: raw.version,
     edgeClamp: raw.edge_clamp,
     maxPathsPerChampion: raw.max_paths_per_champion,
+    extraHopPenalty: raw.path.extra_hop_penalty,
     adjacentFunctionPairs: raw.adjacent_function_pairs.map(([a, b]) => [a, b]),
     corroboration: {
       edgeWeights: raw.corroboration.edge_weights,

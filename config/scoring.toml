@@ -322,3 +322,23 @@ both_long    = 1.15
 either_short = 0.6
 # The remaining case (mixed tenure — neither both long nor either short) is
 # not in the design table; handled in code as no adjustment.
+
+[path]
+# Multiplier per hop BEYOND THE FIRST.
+#
+# This contradicts an earlier note in src/path/search.ts, which argued that long paths need
+# no penalty because every edge probability is below one, so extra hops already multiply the
+# score down. That reasoning is correct about the arithmetic and answers the wrong question.
+#
+# The product of edge probabilities prices "do these two people know each other". It does
+# not price "will this introduction actually happen", and those are different. A two-hop path
+# requires two separate asks: our colleague has to agree to approach their contact, and that
+# contact has to agree to make the introduction. Each handoff drops out for reasons that have
+# nothing to do with how well anybody knows anybody — people are busy, owe no favour, or do
+# not want to spend social capital. That cost was free.
+#
+# 0.75 is one quarter lost per handoff. Deliberately a round number rather than a fitted one:
+# there are no outcome labels yet, and pretending to precision here would be false. It is
+# recorded in config so it can be replaced by a measured figure once predictions have
+# outcomes to join against (see src/store/predictions.ts).
+extra_hop_penalty = 0.75

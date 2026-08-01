@@ -61,8 +61,13 @@ const batchSize = Number(arg('batch') ?? 25);
 // honestly, and the score pays the extra hop.
 const expandFunds = process.argv.includes('--funds');
 // Recall a company's headcount FOR THE YEAR IN QUESTION rather than aging today's figure
-// backwards. Behind a flag so the two can be compared on the same sample.
-const useHistorical = process.argv.includes('--historical');
+// backwards. ON BY DEFAULT: aging divides today's headcount by 15% compound growth, which is
+// a startup rate applied to century-old banks, and 646 of 669 recalled figures on a live run
+// were LARGER than the aged guess. Verified against filings — JPMorgan 2020 aged to 137,048
+// where the 10-K says 255,351, Twitter 2014 aged to 320 where the S-1 implies ~3,500. Since a
+// too-small shared employer scores too high, the aged figure inflates every historical edge.
+// `--aged-sizes` restores the old behaviour for comparison.
+const useHistorical = !process.argv.includes('--aged-sizes');
 
 const t0 = Date.now();
 const lap = (msg: string): void => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`);
