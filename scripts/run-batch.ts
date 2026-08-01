@@ -23,6 +23,7 @@ import {
   companyUrlEntities, withCompanyUrls,
 } from '../src/normalize/company.js';
 import { estimateSizes } from '../src/normalize/unitsize.js';
+import { estimateHeadcounts } from '../src/normalize/llm-size.js';
 import { findBestPaths } from '../src/path/search.js';
 import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
@@ -167,6 +168,45 @@ if (sharedUrls.length > 0) {
     });
   }
   lap(`  sized ${fromPages.size} entity id(s) from ${pages.length} page(s)`);
+}
+
+// ---- last resort for size: ask the model ----
+//
+// Only for companies that appear on BOTH sides and still have no headcount, so the list is
+// short and every entry actually affects a score. On this run that was JPMorgan Chase under
+// three spellings, plus Harvard — household names with many name variants, which is exactly
+// where a page match fails and where recall is reliable.
+//
+// `estimateHeadcounts` applies an asymmetric gate: an answer is accepted only if it makes the
+// company LARGER than the unknown-size prior already assumes. A hallucination can therefore
+// only lower a score, never raise one — it can cost a missed path but cannot manufacture a
+// warm intro.
+{
+  const targetIds = new Set(targetNorm.people.flatMap((p) => p.affiliations.map((a) => a.entityId)));
+  const needSize = new Map<string, string>();  // entity id -> name to ask about
+  for (const p of internalRaw) {
+    for (const a of p.affiliations) {
+      if (a.entityKind !== 'company' || !targetIds.has(a.entityId)) continue;
+      if ((entityMap.get(a.entityId)?.headcountCurrent ?? null) !== null) continue;
+      needSize.set(a.entityId, a.entityNameRaw);
+    }
+  }
+  if (needSize.size > 0) {
+    lap(`asking the model for ${needSize.size} headcount(s) no page could supply`);
+    const est = await estimateHeadcounts(llm, [...needSize.values()]);
+    let applied = 0;
+    for (const [id, name] of needSize) {
+      const e = est.get(name.trim());
+      if (e === undefined) continue;
+      const existing = entityMap.get(id);
+      entityMap.set(id, existing === undefined
+        ? { id, kind: 'company', name, domain: null, headcountCurrent: e.headcount, parentEntityId: null, aliases: [] }
+        : { ...existing, headcountCurrent: e.headcount });
+      applied += 1;
+      lap(`    ${name} → ~${e.headcount.toLocaleString('en-US')} (confidence ${e.confidence})`);
+    }
+    lap(`  applied ${applied}, declined or rejected by the gate ${needSize.size - applied}`);
+  }
 }
 
 // ---- score ----
