@@ -6,6 +6,12 @@ const UNKNOWN_END_PENALTY = 0.55;
 /** Median tenure assumed for an unknown end. Explicit, penalised, never silent. */
 const ASSUMED_TENURE_MONTHS = 24;
 
+/** Inverse of `toMonthIndex`, for reporting a computed window back as a date. */
+export function fromMonthIndex(idx: number): YearMonth {
+  const month = ((idx - 1) % 12) + 1;
+  return { year: Math.floor((idx - month) / 12), month };
+}
+
 export function toMonthIndex(ym: YearMonth): number {
   return ym.year * 12 + (ym.month ?? 1);
 }
@@ -56,7 +62,7 @@ export function overlapMonths(a: Interval, b: Interval, now: YearMonth): Overlap
   // Untimed on either side: no evidence of co-presence. Zero months, and the
   // confidence records how little we knew.
   if (isUntimed(a) || isUntimed(b)) {
-    return { months: 0, confidence: UNKNOWN_START_PENALTY * UNKNOWN_END_PENALTY };
+    return { months: 0, confidence: UNKNOWN_START_PENALTY * UNKNOWN_END_PENALTY, from: null, to: null };
   }
 
   // Resolve the interval with the more certain start first, so an unknown start
@@ -80,7 +86,13 @@ export function overlapMonths(a: Interval, b: Interval, now: YearMonth): Overlap
   const hi = Math.min(aEnd.at, bEnd.at);
   const months = Math.max(0, hi - lo);
 
-  return { months, confidence };
+  return {
+    months,
+    confidence,
+    // The window only exists when the intervals actually meet.
+    from: months > 0 ? fromMonthIndex(lo) : null,
+    to: months > 0 ? fromMonthIndex(hi) : null,
+  };
 }
 
 /**

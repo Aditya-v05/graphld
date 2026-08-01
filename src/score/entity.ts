@@ -147,6 +147,8 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
       toRole: c.to.roleRaw,
       fromYear: startYear(c.from.interval),
       toYear: startYear(c.to.interval),
+      overlapFrom: c.overlap.from ?? null,
+      overlapTo: c.overlap.to ?? null,
     },
   };
 }

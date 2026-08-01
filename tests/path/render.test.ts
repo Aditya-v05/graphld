@@ -17,13 +17,48 @@ describe('formatMonths', () => {
   });
 });
 
+describe('summarizeEvidence — the window is the overlap, not two start years', () => {
+  // `fromYear`/`toYear` are each PERSON's own start year, two unrelated numbers. Joining them
+  // with an en dash produced output that read as a date range and was not one: "2015–2007",
+  // "2026–2003", and a genuine 138-month overlap rendered as "2008–2009 (138 months
+  // overlap)". The arithmetic was right every time; only the label lied.
+  it('never prints a backwards range when the two joined in different orders', () => {
+    const line = summarizeEvidence(entityEvidence({
+      fromYear: 2015, toYear: 2007, months: 63,
+      overlapFrom: { year: 2015, month: 3 }, overlapTo: { year: 2020, month: 6 },
+    }));
+    expect(line).not.toContain('2015–2007');
+    expect(line).toContain('2015–2020');
+    expect(line).toContain('63 months');
+  });
+
+  it('states a long overlap with a window that can contain it', () => {
+    const line = summarizeEvidence(entityEvidence({
+      fromYear: 2008, toYear: 2009, months: 138,
+      overlapFrom: { year: 2009, month: 11 }, overlapTo: { year: 2021, month: 5 },
+    }));
+    expect(line).toContain('2009–2021');
+    expect(line).toContain('138 months');
+    expect(line).not.toContain('2008–2009');
+  });
+
+  it('omits the window rather than inventing one when there is no overlap', () => {
+    const line = summarizeEvidence(entityEvidence({
+      months: 0, gapMonths: 64, fromYear: 2013, toYear: 2007,
+      overlapFrom: null, overlapTo: null,
+    }));
+    expect(line).toContain('sequential');
+    expect(line).toContain('64 months apart');
+    expect(line).not.toContain('2013–2007');
+  });
+});
+
 describe('summarizeEvidence — entity variant', () => {
-  it('shows raw roles, size, and the date range with month count for a real overlap', () => {
+  it('shows raw roles, size, and the SHARED WINDOW with month count for a real overlap', () => {
     const line = summarizeEvidence(entityEvidence());
     expect(line).toContain('Acme Corp');
     expect(line).toContain('~45 people');
-    expect(line).toContain('2018');
-    expect(line).toContain('2020');
+    expect(line).toContain('2018–2020');
     expect(line).toContain('26 months');
     expect(line).toContain('Senior Engineer');
     expect(line).toContain('Engineering Manager');

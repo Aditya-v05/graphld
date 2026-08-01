@@ -23,11 +23,31 @@ export function formatMonths(months: number): string {
   return months === 1 ? '1 month' : `${months} months`;
 }
 
-function formatYearRange(fromYear: number | null, toYear: number | null): string {
-  if (fromYear === null && toYear === null) return 'dates unknown';
-  if (fromYear === null) return `until ${toYear}`;
-  if (toYear === null) return `since ${fromYear}`;
-  return fromYear === toYear ? `${fromYear}` : `${fromYear}–${toYear}`;
+/**
+ * The window two people actually shared.
+ *
+ * `fromYear`/`toYear` on the evidence are each PERSON's own start year — two unrelated
+ * numbers — and joining them with an en dash produced output that read as a date range and
+ * was not one: "2015–2007", "2026–2003", and a genuine 138-month overlap shown as
+ * "2008–2009 (138 months overlap)". The arithmetic was right every time; the label lied.
+ */
+function formatOverlapWindow(
+  from: { year: number; month?: number | null } | null | undefined,
+  to: { year: number; month?: number | null } | null | undefined,
+): string | null {
+  if (from === null || from === undefined || to === null || to === undefined) return null;
+  return from.year === to.year ? `${from.year}` : `${from.year}–${to.year}`;
+}
+
+/**
+ * Each person's own start year, stated as two facts.
+ *
+ * Never an en-dashed range: these are two unrelated numbers, and pretending otherwise
+ * produced "2015–2007", "2026–2003" and "2025–2022" on edges with no overlap at all.
+ */
+function startedIn(fromYear: number | null, toYear: number | null): string {
+  if (fromYear === null && toYear === null) return '';
+  return ` (joined ${fromYear ?? '?'} and ${toYear ?? '?'})`;
 }
 
 function summarizeEntityEvidence(e: Extract<EdgeEvidence, { kind: 'entity' }>): string {
@@ -44,13 +64,24 @@ function summarizeEntityEvidence(e: Extract<EdgeEvidence, { kind: 'entity' }>): 
   if (untimed) {
     parts.push('untimed affiliation — no known dates on either side');
   } else if (e.months > 0) {
-    parts.push(`${formatYearRange(e.fromYear, e.toYear)} (${formatMonths(e.months)} overlap)`);
+    // The real shared window when we have it; otherwise say whose year is whose rather than
+    // implying a range that does not exist.
+    const window = formatOverlapWindow(e.overlapFrom, e.overlapTo);
+    parts.push(window !== null
+      ? `${window} (${formatMonths(e.months)} overlap)`
+      : `${formatMonths(e.months)} overlap`);
   } else if (e.gapMonths > 0) {
     parts.push(
-      `sequential, not simultaneous — ${formatYearRange(e.fromYear, e.toYear)}, ${formatMonths(e.gapMonths)} apart`,
+      // No overlap, so there is no shared window to name. Each person's own start year is
+      // reported explicitly as two numbers, never joined as a range.
+      `sequential, not simultaneous — ${formatMonths(e.gapMonths)} apart${startedIn(e.fromYear, e.toYear)}`,
     );
   } else {
-    parts.push(formatYearRange(e.fromYear, e.toYear));
+    // Neither an overlap nor a computable separation — dates exist but say nothing about
+    // co-presence. Report each person's own start year as two facts. Joining them here was
+    // the last surviving instance of the same mistake, and it printed "2026–2024" and
+    // "2025–2022" on edges with no overlap at all.
+    parts.push(`no measurable overlap${startedIn(e.fromYear, e.toYear)}`);
   }
 
   if (!untimed && e.intervalConfidence < LOW_CONFIDENCE_THRESHOLD) {

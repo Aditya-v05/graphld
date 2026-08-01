@@ -66,6 +66,19 @@ export interface SourceRef {
 export interface Overlap {
   months: number;
   confidence: number;
+  /**
+   * The intersection itself, as year-months, or null when there is none.
+   *
+   * Carried so that rendering can say WHEN two people were together. Evidence used to print
+   * each person's own start year instead — `fromYear` and `toYear` are
+   * `startYear(c.from.interval)` and `startYear(c.to.interval)`, two unrelated numbers — and
+   * `formatYearRange` joined them with an en dash. The result read as a date range and was
+   * not one, producing impossible output: "2015–2007", "2026–2003", and a pair who really did
+   * overlap for 138 months rendered as "2008–2009 (138 months overlap)". The arithmetic was
+   * right every time; only the label lied.
+   */
+  from?: YearMonth | null;
+  to?: YearMonth | null;
 }
 
 /**
@@ -222,8 +235,19 @@ export type EdgeEvidence =
       intervalConfidence: number;
       fromRole: string;
       toRole: string;
+      /**
+       * Each person's OWN start year — two unrelated numbers, not a range.
+       *
+       * Kept because they are genuinely useful ("he joined in 2009, she in 2011") but they
+       * must never be joined with an en dash. Rendering used to do exactly that, printing
+       * "2015–2007" and "2008–2009 (138 months overlap)". Use `overlapFrom`/`overlapTo` for
+       * the window the two actually shared.
+       */
       fromYear: number | null;
       toYear: number | null;
+      /** The window the two actually shared, when they overlapped at all. */
+      overlapFrom?: { year: number; month?: number | null } | null;
+      overlapTo?: { year: number; month?: number | null } | null;
     }
   | {
       kind: 'artifact';

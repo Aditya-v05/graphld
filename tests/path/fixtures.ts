@@ -70,6 +70,8 @@ export function entityEvidence(overrides: Partial<EntityEvidence> = {}): EntityE
     fromRole: 'Senior Engineer',
     toRole: 'Engineering Manager',
     fromYear: 2018,
+    overlapFrom: { year: 2018, month: 7 },
+    overlapTo: { year: 2020, month: 9 },
     toYear: 2020,
     ...overrides,
   };
