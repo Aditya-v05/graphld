@@ -6,6 +6,7 @@ import {
   parentOf,
   drainUnresolved,
   type AliasMap,
+  isPlaceholderEntityName,
 } from '../src/entities.js';
 
 const ALIASES: AliasMap = {
@@ -193,5 +194,39 @@ describe('childEntityId and parentOf', () => {
   it('refuses to nest a child under another child', () => {
     const unit = childEntityId('company:domain:hsbc.com', 'company_unit', 'Global Markets');
     expect(() => childEntityId(unit, 'company_cohort', 'APM 2017')).toThrow(/already a child/);
+  });
+});
+
+describe('placeholder employers — self-employment variants', () => {
+  // A set that already held both "freelance" and "independent contractor" still let
+  // "Freelance Contractor" through, and a live run put "Both at Freelance Contractor ·
+  // ~5 people" at the head of a lead: a fabricated five-person company shared by two people
+  // who simply both worked for themselves.
+  it.each([
+    'Freelance Contractor',
+    'Freelance Consultant',
+    'Contractor',
+    'Consultant',
+    'Independent Professional',
+    'Self-Employed',
+  ])('%s is a placeholder, not an employer', (name) => {
+    expect(isPlaceholderEntityName(name)).toBe(true);
+  });
+
+  it.each(['Contractor Bookkeeping Inc', 'McKinsey & Company', 'Consulting Group Partners'])(
+    '%s is a real company', (name) => {
+      expect(isPlaceholderEntityName(name)).toBe(false);
+    });
+
+  it('KNOWN COLLISION: Freelancer.com is read as a placeholder', () => {
+    // `normalizeEntityName` strips a trailing .com from a single-token name, so the real
+    // company Freelancer.com collapses onto the same string as the dropdown answer.
+    //
+    // Accepted deliberately. Thousands of people write "Freelancer" to mean self-employed
+    // against a few hundred who work at Freelancer.com, and the two errors are not
+    // symmetric: reading a placeholder as an employer FABRICATES a relationship, while
+    // reading an employer as a placeholder only loses a real one. A wrong warm intro is
+    // worse than a missing one.
+    expect(isPlaceholderEntityName('Freelancer.com')).toBe(true);
   });
 });

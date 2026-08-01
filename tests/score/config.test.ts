@@ -8,6 +8,7 @@ import {
   bucketFactor,
   functionRelation,
   gapFactor,
+  labelFixesWindow,
 } from '../../src/score/config.js';
 
 const cfg = loadScoringConfig();
@@ -234,5 +235,34 @@ describe('gapFactor is never applied to an overlapping pair', () => {
     for (const band of ['small', 'medium', 'large'] as const) {
       expect(cfg.gap[band].zero, band).toBe(1);
     }
+  });
+});
+
+describe('labelFixesWindow', () => {
+  // Self-dating is a property of the LABEL, not the entity kind. `self_dated_kinds` holds
+  // `company_cohort`, which turns duration AND gap neutral — right for "Y Combinator S21",
+  // whose identity IS a window, but that kind is a grab-bag which also holds generic
+  // "Internship" and "Investors and Board". Conflating them switched off both penalties for
+  // exactly the pairs that needed them: two EMC interns 64 months apart scored 0.39 with no
+  // gap penalty, and a 2-month board overlap scored 0.20 with no duration penalty.
+  it.each([
+    'Y Combinator S21',
+    'Techstars W2021',
+    'Class of 2015',
+    'Summer 2019 Internship',
+    'Analyst Program 2018',
+    'Winter Internship',
+  ])('%s states a window', (name) => {
+    expect(labelFixesWindow(name)).toBe(true);
+  });
+
+  it.each([
+    'EMC Internship',
+    'Investors and Board',
+    'Microsoft Internship',
+    'Founding Team',
+    'Deloitte Internship',
+  ])('%s states no window, so dates must still be judged', (name) => {
+    expect(labelFixesWindow(name)).toBe(false);
   });
 });

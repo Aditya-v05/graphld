@@ -336,6 +336,35 @@ type SizeBand = 'small' | 'medium' | 'large';
  * purpose: a gap needs positive evidence the entity was small before it is
  * worth anything (design §7.2).
  */
+/**
+ * Does this entity's NAME state a time window?
+ *
+ * Self-dating is a property of the label, not of the entity kind, and conflating the two was
+ * a real scoring hole. `self_dated_kinds` includes `company_cohort`, which turns duration AND
+ * gap neutral — correct for "Y Combinator S21", whose identity IS a window, but
+ * `company_cohort` is a grab-bag that also holds generic labels like "Internship" and
+ * "Investors and Board", whose identity states nothing about when.
+ *
+ * The consequence was that both penalties vanished for exactly the pairs that needed them.
+ * Two EMC interns 64 MONTHS apart — five years, different intern classes entirely — took no
+ * gap penalty at all and scored 0.39. Two board members sharing 2 months took no duration
+ * penalty and scored 0.20. A cohort's whole meaning is co-presence, so a cohort match with a
+ * five-year gap is not a weak signal, it is a category error: they were in different cohorts.
+ *
+ * A label qualifies when it pins a year, a season, or a batch code — "S21", "W2021",
+ * "Class of 2015", "Summer 2019 Internship", "Analyst Program 2018".
+ */
+export function labelFixesWindow(entityName: string): boolean {
+  const t = entityName.toLowerCase();
+  if (/\b(19|20)\d{2}\b/.test(t)) return true;             // any explicit year
+  // Batch codes: W21, S 21, and the four-digit W2021 — whose year is not preceded by a word
+  // boundary, so the year test above cannot see it.
+  if (/\b[ws]\s?(?:19|20)?\d{2}\b/.test(t)) return true;
+  if (/\bclass of\b/.test(t)) return true;
+  if (/\b(winter|spring|summer|fall|autumn)\b/.test(t)) return true;
+  return false;
+}
+
 function sizeBand(sizeEst: number | null): SizeBand {
   if (sizeEst === null) return 'large';
   if (sizeEst <= 40) return 'small';

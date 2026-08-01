@@ -3,7 +3,7 @@ import { startYear } from '../interval.js';
 import type { Edge, EntityKind, Location_ } from '../types.js';
 import { seniorityTier } from '../types.js';
 import type { ScoringConfig } from './config.js';
-import { bucketFactor, functionRelation, gapFactor } from './config.js';
+import { bucketFactor, functionRelation, gapFactor, labelFixesWindow } from './config.js';
 
 /**
  * No adjustment. Used wherever a factor's design-table cell is genuinely
@@ -87,7 +87,16 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
   // discriminating work falls where it belongs: on size. A YC batch is a few
   // hundred founders; the alumni body around it is tens of thousands, and that
   // ratio is what separates "same batch" from "both did YC".
-  const selfDated = cfg.selfDatedKinds.includes(kind);
+  //
+  // The kind is necessary but NOT sufficient: the label has to actually state the window.
+  // `company_cohort` is a grab-bag that holds "Class of 2015" alongside a generic
+  // "Internship" and "Investors and Board", and treating the whole kind as self-dated
+  // switched off both penalties for the pairs that most needed them — two EMC interns five
+  // years apart scored 0.39 with no gap penalty, and a 2-month board overlap scored 0.20
+  // with no duration penalty. A cohort's meaning is co-presence, so a cohort match across a
+  // five-year gap is a category error rather than a weak signal: they were in different
+  // cohorts.
+  const selfDated = cfg.selfDatedKinds.includes(kind) && labelFixesWindow(c.entityName);
   const duration = selfDated
     ? 1
     : bucketFactor(c.overlap.months, cfg.entity.duration.buckets, cfg.entity.duration.above);

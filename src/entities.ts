@@ -38,9 +38,23 @@ const PLACEHOLDER_ENTITY_NAMES: ReadonlySet<string> = new Set([
   'self',
   'freelance',
   'freelancer',
+  // "Freelance Contractor" and "Freelance Consultant" are the same dropdown answer with a
+  // word appended, and they slipped through a set that already held both halves. A live run
+  // put "Both at Freelance Contractor · ~5 people" at the head of a lead — a fabricated
+  // five-person company shared by two people who simply both worked for themselves.
+  'freelance contractor',
+  'freelance consultant',
+  'freelance developer',
+  'freelance designer',
+  'contractor',
+  'contract',
+  'consultant',
+  'consulting',
   'independent',
   'independent consultant',
   'independent contractor',
+  'independent professional',
+  'owner operator',
   'unemployed',
   'career break',
   'sabbatical',
