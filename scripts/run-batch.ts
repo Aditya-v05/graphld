@@ -23,8 +23,8 @@ import {
   companyUrlEntities, withCompanyUrls,
 } from '../src/normalize/company.js';
 import { estimateSizes } from '../src/normalize/unitsize.js';
-import { estimateHeadcounts } from '../src/normalize/llm-size.js';
 import { demoteFalseInvestorCohorts, scaleCohortSizes } from '../src/normalize/cohorts.js';
+import { fillMissingHeadcounts } from '../src/pipeline/fill-sizes.js';
 import { findBestPaths } from '../src/path/search.js';
 import { fetchBudget, gateExpansion, investorFundCandidates } from './../src/pipeline/expand.js';
 import { rankPaths } from '../src/path/rank.js';
@@ -211,61 +211,14 @@ if (expandFunds) {
 // "Microsoft Internship" shared by two people who interned 39 months apart (0.85).
 // ---- last resort for size: ask the model ----
 //
-// Runs AFTER fund expansion, because the fund people bring their own employers with them and
-// those employers need sizing too.
-//
-// Two jobs. The first is the obvious one: a company appearing on both sides with no headcount
-// falls back to a prior, and a prior is a guess. The second is subtler and was found the hard
-// way — an employer hosting a bare-"Partner" investor cohort needs a size so that
-// `demoteFalseInvestorCohorts` can tell a fund from a consultancy. Oliver Wyman sat between
-// two fund people rather than between our side and a target, so its page was never fetched,
-// the demotion could not fire, and two of its partners held the top score at 0.85.
-//
-// `estimateHeadcounts` accepts an answer only if it makes a company LARGER than the unknown
-// prior assumes, which is exactly the direction that triggers a demotion. A hallucination here
-// can only remove a fabricated cohort or lower a score, never invent one.
-{
-  const targetIds = new Set(targetNorm.people.flatMap((p) => p.affiliations.map((a) => a.entityId)));
-  const needSize = new Map<string, string>();  // entity id -> name to ask about
-
-  for (const p of internalRaw) {
-    for (const a of p.affiliations) {
-      if (a.entityKind !== 'company' || !targetIds.has(a.entityId)) continue;
-      if ((entityMap.get(a.entityId)?.headcountCurrent ?? null) !== null) continue;
-      needSize.set(a.entityId, a.entityNameRaw);
-    }
-  }
-
-  // Employers hosting an "Investors and Board" cohort, from every side — that is where the
-  // fund-or-consultancy question gets decided.
-  for (const p of [...internalRaw, ...targetNorm.people, ...fundPeople]) {
-    for (const a of p.affiliations) {
-      if (a.entityKind !== 'company_cohort' || !/investors and board/i.test(a.entityId)) continue;
-      const parentId = parentOf(a.entityId);
-      if (parentId === null) continue;
-      const e = entityMap.get(parentId);
-      if ((e?.headcountCurrent ?? null) !== null || (e?.industries ?? undefined) !== undefined) continue;
-      // The cohort's own name carries the company: "Oliver Wyman Investors and Board".
-      needSize.set(parentId, a.entityNameRaw.replace(/\s*Investors and Board\s*$/i, '').trim());
-    }
-  }
-
-  if (needSize.size > 0) {
-    lap(`asking the model for ${needSize.size} headcount(s) no page could supply`);
-    const est = await estimateHeadcounts(llm, [...needSize.values()]);
-    let applied = 0;
-    for (const [id, name] of needSize) {
-      const e = est.get(name.trim());
-      if (e === undefined) continue;
-      const existing = entityMap.get(id);
-      entityMap.set(id, existing === undefined
-        ? { id, kind: 'company', name, domain: null, headcountCurrent: e.headcount, parentEntityId: null, aliases: [] }
-        : { ...existing, headcountCurrent: e.headcount });
-      applied += 1;
-    }
-    lap(`  applied ${applied}, declined or rejected by the gate ${needSize.size - applied}`);
-  }
-}
+// After fund expansion, because the fund people bring their own employers with them. See
+// src/pipeline/fill-sizes.ts for which companies are worth asking about and why the gate
+// makes a wrong answer harmless.
+await fillMissingHeadcounts({
+  llm, entities: entityMap,
+  sides: [internalRaw, targetNorm.people, fundPeople],
+  log: lap,
+});
 
 const correct = (people: Person[]): Person[] =>
   scaleCohortSizes(demoteFalseInvestorCohorts(people, entityMap), entityMap, cfg.entity.size.cohortShare);

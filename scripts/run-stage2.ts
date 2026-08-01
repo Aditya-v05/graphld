@@ -38,6 +38,7 @@ import {
 } from '../src/normalize/company.js';
 import { estimateSizes } from '../src/normalize/unitsize.js';
 import { demoteFalseInvestorCohorts, scaleCohortSizes } from '../src/normalize/cohorts.js';
+import { fillMissingHeadcounts } from '../src/pipeline/fill-sizes.js';
 import { findBestPaths } from '../src/path/search.js';
 import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
@@ -201,6 +202,15 @@ if (sharedUrls.length > 0) {
 }
 
 // ---- 4. score two hops, per target against ITS OWN team slice ----
+// The size pass this stage never had. Stage 1 sized JPMorgan at ~103,628 people while this
+// stage rendered the same employer as "JPMorgan Chase & Co. · size unknown", so one pair
+// scored differently depending on which stage found them.
+await fillMissingHeadcounts({
+  llm, entities: entityMap,
+  sides: [internalRaw, targetNorm.people, bridgeNorm.people],
+  log: lap,
+});
+
 const correct = (people: Person[]): Person[] =>
   scaleCohortSizes(demoteFalseInvestorCohorts(people, entityMap), entityMap, cfg.entity.size.cohortShare);
 
