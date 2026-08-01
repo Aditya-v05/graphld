@@ -1,6 +1,7 @@
 import type { Entity, Person } from '../types.js';
 import { isInvestorFirm, toCompanyDetails } from '../normalize/company.js';
 import { isInvestorRole } from '../normalize/roles.js';
+import { normalizeEntityName } from '../entities.js';
 
 /**
  * Graph expansion: fetching rosters for companies nobody asked about, because the
@@ -28,6 +29,8 @@ export interface ExpansionCandidate {
   url: string;
   /** The entity this company resolved to, for an exact-id size fallback. */
   entityId: string;
+  /** The company's name, for pairing a page that cannot be matched by url. */
+  name: string;
   /** Human-readable justification, for the operator log. */
   why: string;
   rule: ExpansionRule;
@@ -36,6 +39,53 @@ export interface ExpansionCandidate {
 export interface GateDecision {
   candidate: ExpansionCandidate;
   reason: string;
+}
+
+/**
+ * Whether somebody holds an investment or board seat anywhere.
+ *
+ * The cohort id is the marker: `matchUnit` files a board seat under an "Investors and
+ * Board" cohort of the company invested in, which is a stated relationship rather than an
+ * inference.
+ */
+function holdsInvestorSeat(p: Person): boolean {
+  return p.affiliations.some((a) => a.entityKind === 'company_cohort' && /investors and board/i.test(a.entityId))
+    || p.affiliations.some((a) => isInvestorRole(a.roleRaw));
+}
+
+/**
+ * The funds employing the investors and advisors on a given side.
+ *
+ * Split out from `expansionCandidates` because it is useful on its OWN side too, not only
+ * against a target. Measured on a live run: 12 of one company's 168 indexed people were
+ * investors or advisors, and they opened 0.50 targets each against 0.12 for an employee —
+ * 4.1x more productive per person, with more than double the history (48.9 affiliations
+ * against 21.7). Their funds are the obvious next place to look, because a fund's other
+ * partners sit on boards nobody could enumerate in advance.
+ *
+ * The result still has to pass `gateExpansion`, which is what decides whether an employer
+ * is really a fund rather than merely employing somebody with a board seat.
+ */
+export function investorFundCandidates(opts: {
+  people: Person[];
+  entities: Map<string, Entity>;
+}): ExpansionCandidate[] {
+  const bySlot = new Map<string, ExpansionCandidate>();
+  for (const p of opts.people) {
+    if (!holdsInvestorSeat(p)) continue;
+    for (const a of p.affiliations) {
+      if (a.entityKind !== 'company' || a.interval.end.kind !== 'current') continue;
+      const url = opts.entities.get(a.entityId)?.linkedinUrl ?? null;
+      if (url === null || url.trim() === '') continue;
+      const key = url.toLowerCase();
+      if (bySlot.has(key)) continue;
+      bySlot.set(key, {
+        url, entityId: a.entityId, name: a.entityNameRaw,
+        why: `${p.name} @ ${a.entityNameRaw}`, rule: 'investor_fund',
+      });
+    }
+  }
+  return [...bySlot.values()];
 }
 
 /**
@@ -58,16 +108,14 @@ export function expansionCandidates(opts: {
     if (url === null || url.trim() === '') return;
     const key = url.toLowerCase();
     if (bySlot.has(key)) return;
-    bySlot.set(key, { url, entityId, why, rule });
+    bySlot.set(key, { url, entityId, name, why, rule });
   };
 
   for (const p of [...internal, target]) {
     // Somebody who holds an investment or board seat ANYWHERE. The cohort id is the
     // marker: `matchUnit` files a board seat under an "Investors and Board" cohort of
     // the company invested in, which is a stated relationship rather than an inference.
-    const isInvestor =
-      p.affiliations.some((a) => a.entityKind === 'company_cohort' && /investors and board/i.test(a.entityId)) ||
-      p.affiliations.some((a) => isInvestorRole(a.roleRaw));
+    const isInvestor = holdsInvestorSeat(p);
 
     for (const a of p.affiliations) {
       if (a.entityKind !== 'company') continue;
@@ -130,7 +178,17 @@ export function gateExpansion(opts: {
       continue;
     }
 
-    const page = details.find((d) => d !== null && d.slug !== null && c.url.toLowerCase().includes(d.slug)) ?? null;
+    // Matched by slug-in-url, then by NAME.
+    //
+    // A LinkedIn company url is not always a slug: Northzone is
+    // `/company/601679/` and Vestigo Ventures is `/company/10472198/`. A numeric url can
+    // never contain the page's slug, so slug matching alone reported "not resolvable as a
+    // fund" for two real venture funds and the gate rejected both — which is the wrong
+    // answer arrived at by the right rule, the worst kind to leave in.
+    const page = details.find((d) => d !== null && d.slug !== null && c.url.toLowerCase().includes(d.slug))
+      ?? details.find((d) => d !== null && d.name !== null
+        && normalizeEntityName(d.name) === normalizeEntityName(c.name))
+      ?? null;
     // The entity is an exact-id fallback for size when the page will not resolve. The
     // script matched on a normalised company name here and returned null for
     // Accenture while holding its headcount under the id all along.

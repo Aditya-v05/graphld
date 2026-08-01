@@ -25,6 +25,7 @@ import {
 import { estimateSizes } from '../src/normalize/unitsize.js';
 import { estimateHeadcounts } from '../src/normalize/llm-size.js';
 import { findBestPaths } from '../src/path/search.js';
+import { fetchBudget, gateExpansion, investorFundCandidates } from './../src/pipeline/expand.js';
 import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
 import { loadEntities, loadPeople } from '../src/store/people.js';
@@ -53,6 +54,11 @@ const seed = Number(arg('seed') ?? 1);
 const outDir = arg('out') ?? 'out';
 const concurrency = Number(arg('concurrency') ?? 10);
 const batchSize = Number(arg('batch') ?? 25);
+// Pull in the staff of the funds our own investors and advisors work at, as INTERMEDIATES.
+// Not champions: a Flybridge partner is not our colleague, and reaching them needs our
+// investor to make the introduction first. Modelling them as a middle hop says that
+// honestly, and the score pays the extra hop.
+const expandFunds = process.argv.includes('--funds');
 
 const t0 = Date.now();
 const lap = (msg: string): void => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`);
@@ -209,6 +215,32 @@ if (sharedUrls.length > 0) {
   }
 }
 
+// ---- optionally, the funds our investors and advisors work at ----
+let fundPeople: Person[] = [];
+if (expandFunds) {
+  const sized = estimateSizes(internalRaw, entityMap, now, cfg.entity.functionShare);
+  const candidates = investorFundCandidates({ people: sized, entities: entityMap });
+  lap(`fund expansion: ${candidates.length} candidate employer(s) of our investors/advisors`);
+  if (candidates.length > 0) {
+    const pages = (await mapLimit(chunk(candidates.map((c) => c.url).sort(), 10), concurrency,
+      (u) => harvest.companyDetails(u).catch(() => [] as unknown[]))).flat();
+    const gate = gateExpansion({
+      candidates, pages, entities: entityMap, already: [], smallCompanyMax: app.pruning.smallCompanyMax,
+    });
+    for (const c of gate.keep) lap(`    fetch  ${c.why}`);
+    for (const d of gate.skipped) lap(`    skip   (${d.reason}) ${d.candidate.why}`);
+    if (gate.keep.length > 0) {
+      const rosters = await harvest.companyEmployees(
+        gate.keep.map((c) => c.url), fetchBudget(gate.keep, app.pruning.smallCompanyMax),
+      ).catch(() => [] as unknown[]);
+      const norm = await normalizeHarvestProfiles(rosters, { side: 'external', aliases, llm, fetchedAt });
+      const ours = new Set(internalRaw.map((p) => p.id));
+      fundPeople = norm.people.filter((p) => !ours.has(p.id));
+      lap(`  +${fundPeople.length} people from ${gate.keep.length} fund(s)`);
+    }
+  }
+}
+
 // ---- score ----
 const internal = estimateSizes(
   canonicalizeCompanyIds(internalRaw, canonicalIds), entityMap, now, cfg.entity.functionShare,
@@ -217,9 +249,14 @@ const targets = estimateSizes(
   canonicalizeCompanyIds(targetNorm.people, canonicalIds), entityMap, now, cfg.entity.functionShare,
 );
 
+const fundIntermediates = fundPeople.length === 0 ? [] : estimateSizes(
+  canonicalizeCompanyIds(fundPeople, canonicalIds), entityMap, now, cfg.entity.functionShare,
+);
+if (fundIntermediates.length > 0) lap(`scoring with ${fundIntermediates.length} fund intermediate(s)`);
+
 const bySlug = new Map(targets.map((p) => [p.linkedinSlug, p] as const));
 const names: NameLookup = new Map<string, string>();
-for (const p of [...internal, ...targets]) names.set(p.id, p.name);
+for (const p of [...internal, ...targets, ...fundIntermediates]) names.set(p.id, p.name);
 
 interface Hit { row: TargetRow; target: Person; score: number; championId: string; rendered: string }
 const hits: Hit[] = [];
@@ -248,7 +285,12 @@ for (const row of sample) {
   scored += 1;
 
   // One hop: no intermediates, so every path is a single edge from one of our people.
-  const paths = findBestPaths({ internal, intermediates: [], target, cfg, now, maxHops: 1 });
+  const paths = findBestPaths({
+    internal, intermediates: fundIntermediates, target, cfg, now,
+    // Two hops only when fund staff are in play, since reaching one costs our investor's
+    // introduction first. Without them this is strictly direct.
+    maxHops: fundIntermediates.length > 0 ? 2 : 1,
+  });
   if (paths.length === 0) { accounting.noOverlap.push(row.linkedinUrl); continue; }
 
   const ranked = rankPaths(paths, {

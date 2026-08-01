@@ -462,11 +462,31 @@ export function canonicalizeCompanyIds(people: Person[], canonical: Map<string, 
  * persisted here is an url that cannot be recovered — which is why the employer of
  * one of our investors was previously just a string.
  *
- * Ids are resolved exactly as the affiliation's own id is, from the company name, so
- * a stub lands on the same id the position did and a lookup by `entityId` hits.
+ * Registered under the NAME id and the SLUG id alike, exactly as `companyEntities` does.
+ * That is not belt-and-braces: an affiliation frequently resolves its own id from the
+ * company slug rather than its display name, and the two differ. Measured live —
+ *
+ *   affiliation  company:name:flybridge capital           (slug "flybridge-capital")
+ *   name-only    company:name:flybridge capital partners  (name "Flybridge Capital Partners")
+ *
+ * — so a name-only stub could never be found by the affiliation that needed it. The
+ * consequence was silent and expensive: fund expansion looked up its investors' employers
+ * by entity id, missed Flybridge Capital, Link Ventures and PSG, and reported them as
+ * having no url rather than as a mismatch. Those were the three most valuable funds on the
+ * list.
  */
 export function companyUrlEntities(raws: unknown[], aliases: AliasMap): Map<string, Entity> {
   const out = new Map<string, Entity>();
+
+  /** The `/company/<slug>/` segment, when it is a slug rather than a numeric id. */
+  const slugOf = (url: string): string | null => {
+    const m = /\/company\/([^/?#]+)/i.exec(url);
+    const raw = m?.[1];
+    if (raw === undefined || raw === '') return null;
+    // A numeric url (`/company/601679/`) names no company and must not become an alias for
+    // one — it would collide across every numerically-addressed company.
+    return /^\d+$/.test(raw) ? null : decodeURIComponent(raw).replace(/-/g, ' ');
+  };
 
   const visit = (pos: Record<string, unknown>): void => {
     const url = asString(pos['companyLinkedinUrl']);
@@ -474,20 +494,26 @@ export function companyUrlEntities(raws: unknown[], aliases: AliasMap): Map<stri
       pos['companyName'] ?? pos['company'] ?? pos['organizationName'] ?? pos['companyTitle'],
     );
     if (url === null || name === null) return;
-    const id = resolveEntityId('company', { name }, aliases);
-    // First url wins. A company appears in many histories and they agree; taking the
-    // last would make the result depend on profile ordering.
-    if (out.has(id)) return;
-    out.set(id, {
-      id,
-      kind: 'company',
-      name,
-      domain: null,
-      linkedinUrl: url,
-      headcountCurrent: null,
-      parentEntityId: null,
-      aliases: [],
-    });
+
+    const slug = slugOf(url);
+    const ids = [resolveEntityId('company', { name }, aliases)];
+    if (slug !== null) ids.push(resolveEntityId('company', { name: slug }, aliases));
+
+    for (const id of ids) {
+      // First url wins. A company appears in many histories and they agree; taking the
+      // last would make the result depend on profile ordering.
+      if (out.has(id)) continue;
+      out.set(id, {
+        id,
+        kind: 'company',
+        name,
+        domain: null,
+        linkedinUrl: url,
+        headcountCurrent: null,
+        parentEntityId: null,
+        aliases: [],
+      });
+    }
   };
 
   for (const raw of raws) {

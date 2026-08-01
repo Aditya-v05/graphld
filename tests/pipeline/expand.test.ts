@@ -117,10 +117,10 @@ describe('expansionCandidates', () => {
 });
 
 describe('gateExpansion', () => {
-  const fund = { url: SAMAIPATA_URL, entityId: 'company:name:samaipata', why: 'X @ Samaipata', rule: 'investor_fund' as const };
+  const fund = { url: SAMAIPATA_URL, entityId: 'company:name:samaipata', name: 'Samaipata', why: 'X @ Samaipata', rule: 'investor_fund' as const };
   const pastEmployer = {
     url: 'https://www.linkedin.com/company/accenture/', entityId: 'company:name:accenture',
-    why: 'Conor previously at Accenture', rule: 'target_past_employer' as const,
+    name: 'Accenture', why: 'Conor previously at Accenture', rule: 'target_past_employer' as const,
   };
 
   it('keeps a small fund', () => {
@@ -136,7 +136,7 @@ describe('gateExpansion', () => {
     // Size alone kept a restaurant group and a student society. The industry check is
     // what tells a fund from its portfolio.
     const { keep, skipped } = gateExpansion({
-      candidates: [{ ...fund, url: 'https://www.linkedin.com/company/amphora/', entityId: 'company:name:amphora' }],
+      candidates: [{ ...fund, url: 'https://www.linkedin.com/company/amphora/', entityId: 'company:name:amphora', name: 'Amphora' }],
       pages: [page('amphora', { industries: ['software development'], headcount: 12 })],
       entities: new Map(), already: [], smallCompanyMax: 250,
     });
@@ -187,9 +187,27 @@ describe('gateExpansion', () => {
   });
 });
 
+describe('gateExpansion — numeric company urls', () => {
+  it('pairs a page by NAME when the url is numeric rather than a slug', () => {
+    // A LinkedIn company url is not always a slug: Northzone is `/company/601679/` and
+    // Vestigo Ventures is `/company/10472198/`. Slug-in-url matching can never succeed
+    // there, so two real venture funds were reported "not resolvable as a fund" and
+    // rejected — the wrong answer arrived at by the right rule.
+    const { keep } = gateExpansion({
+      candidates: [{
+        url: 'https://www.linkedin.com/company/601679/', entityId: 'company:name:northzone',
+        name: 'Northzone', why: 'X @ Northzone', rule: 'investor_fund' as const,
+      }],
+      pages: [page('northzone', { industries: ['venture capital and private equity principals'], headcount: 60 })],
+      entities: new Map(), already: [], smallCompanyMax: 250,
+    });
+    expect(keep).toHaveLength(1);
+  });
+});
+
 describe('fetchBudget', () => {
   it('scales with the number of rosters so none starves another', () => {
-    expect(fetchBudget([1, 2, 3].map((n) => ({ url: `u${n}`, entityId: `e${n}`, why: '', rule: 'investor_fund' as const })), 250)).toBe(750);
+    expect(fetchBudget([1, 2, 3].map((n) => ({ url: `u${n}`, entityId: `e${n}`, name: `n${n}`, why: '', rule: 'investor_fund' as const })), 250)).toBe(750);
   });
 
   it('never returns zero for an empty batch', () => {
@@ -212,6 +230,32 @@ describe('companyUrlEntities', () => {
 
   it('ignores a position with no company url', () => {
     expect(companyUrlEntities([{ experience: [{ companyName: 'Acme' }] }], {}).size).toBe(0);
+  });
+
+  it('registers under the SLUG id as well as the name id', () => {
+    // An affiliation frequently resolves its id from the company slug, not the display name:
+    //   affiliation  company:name:flybridge capital           (slug "flybridge-capital")
+    //   name-only    company:name:flybridge capital partners  (name "Flybridge Capital Partners")
+    // A name-only stub could never be found by the affiliation that needed it, and fund
+    // expansion silently missed Flybridge Capital, Link Ventures and PSG as a result.
+    const out = companyUrlEntities([{
+      experience: [{
+        companyName: 'Flybridge Capital Partners',
+        companyLinkedinUrl: 'https://www.linkedin.com/company/flybridge-capital/',
+      }],
+    }], {});
+    expect([...out.keys()].sort()).toEqual([
+      'company:name:flybridge capital', 'company:name:flybridge capital partners',
+    ]);
+  });
+
+  it('does not turn a numeric company url into a slug alias', () => {
+    // `/company/601679/` names no company. Treating the digits as a slug would make one
+    // alias collide across every numerically-addressed company.
+    const out = companyUrlEntities([{
+      experience: [{ companyName: 'Northzone', companyLinkedinUrl: 'https://www.linkedin.com/company/601679/' }],
+    }], {});
+    expect([...out.keys()]).toEqual(['company:name:northzone']);
   });
 
   it('merges an url into an existing entity without blanking its headcount', () => {
