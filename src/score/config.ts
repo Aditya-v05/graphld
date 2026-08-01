@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { parse } from 'smol-toml';
 import { z } from 'zod';
-import type { EntityKind, Function_, FunctionShares } from '../types.js';
+import type { EntityKind, Function_, FunctionShares, Seniority } from '../types.js';
 import { ENTITY_KINDS, FUNCTIONS } from '../types.js';
 
 const FUNCTION_VALUES = [...FUNCTIONS] as [Function_, ...Function_[]];
@@ -104,6 +104,12 @@ const RawConfigSchema = z.object({
           far_apart: z.number().positive(),
         })
         .strict(),
+      investor_reach: z.object({
+        soften_below: z.number().positive(),
+        founder: z.number().positive(), cxo: z.number().positive(), vp: z.number().positive(),
+        director: z.number().positive(), manager: z.number().positive(), lead: z.number().positive(),
+        senior_ic: z.number().positive(), ic: z.number().positive(), unknown: z.number().positive(),
+      }).strict(),
       recency: BucketsSchema.extend({ unknown: z.number().positive() }).strict(),
     })
     .strict(),
@@ -202,6 +208,7 @@ export interface ScoringConfig {
       twoTiersApart: number;
       farApart: number;
     };
+    investorReach: Record<Seniority | 'unknown', number> & { softenBelow: number };
     recency: BucketedFactor & { unknown: number };
   };
   gap: { small: GapRow; medium: GapRow; large: GapRow };
@@ -265,6 +272,18 @@ export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
         oneTierApart: raw.entity.seniority.one_tier_apart,
         twoTiersApart: raw.entity.seniority.two_tiers_apart,
         farApart: raw.entity.seniority.far_apart,
+      },
+      investorReach: {
+        founder: raw.entity.investor_reach.founder,
+        cxo: raw.entity.investor_reach.cxo,
+        vp: raw.entity.investor_reach.vp,
+        director: raw.entity.investor_reach.director,
+        manager: raw.entity.investor_reach.manager,
+        lead: raw.entity.investor_reach.lead,
+        senior_ic: raw.entity.investor_reach.senior_ic,
+        ic: raw.entity.investor_reach.ic,
+        unknown: raw.entity.investor_reach.unknown,
+        softenBelow: raw.entity.investor_reach.soften_below,
       },
       recency: { ...raw.entity.recency },
     },

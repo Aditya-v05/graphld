@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Affiliation, EntityKind } from '../../src/types.js';
+import type { Affiliation, EntityKind, Seniority } from '../../src/types.js';
 import { ENTITY_KINDS, currentEnd, knownAt } from '../../src/types.js';
 import type { EntityCandidate } from '../../src/match/entity.js';
 import { scoreEntity, scoreArtifact } from '../../src/score/entity.js';
@@ -277,5 +277,70 @@ describe('scoreArtifact', () => {
     const floors = Object.values(cfg.artifact);
     const bases = Object.values(cfg.base);
     expect(Math.min(...floors)).toBeGreaterThan(Math.max(...bases));
+  });
+});
+
+describe('investor reach — how far an investor relationship goes into a company', () => {
+  // An investor sits across the table from founders and the exec team. Nothing here could
+  // tell that apart from reaching an engineering manager three levels down, because an
+  // investor role plus any counterparty at the same company produced the same twelve-person
+  // cohort whoever the counterparty was. Live: Bussgang as an INVESTOR in Codecademy matched
+  // its ENGINEERING MANAGER at 0.30, identical to Bussgang as a BOARD MEMBER at edX matched
+  // to its Chief Data Scientist. Only the second is a relationship.
+  const investorTo = (seniority: Seniority, sizeEst = 5000): number => scoreEntity(candidate({
+    sizeEst,
+    from: affiliation({ roleRaw: 'Investor', seniority: null }),
+    to: affiliation({ roleRaw: 'Engineering Manager', seniority: { value: seniority, confidence: 1 } }),
+  }), cfg).probability;
+
+  it('reaches a founder or CXO at full strength', () => {
+    expect(investorTo('cxo')).toBeGreaterThan(investorTo('vp'));
+    expect(investorTo('founder')).toBeGreaterThan(investorTo('director'));
+  });
+
+  it('falls off steeply down the ladder', () => {
+    expect(investorTo('vp')).toBeGreaterThan(investorTo('director'));
+    expect(investorTo('director')).toBeGreaterThan(investorTo('manager'));
+    expect(investorTo('manager')).toBeGreaterThan(investorTo('ic'));
+  });
+
+  it('discounts an engineering manager to a fraction of a CXO at a LARGE company', () => {
+    expect(investorTo('manager', 20_000) / investorTo('cxo', 20_000)).toBeLessThan(0.4);
+  });
+
+  it('softens the discount at a small company, where an investor knows everyone', () => {
+    // The premise — an investor knows the exec team and not the middle — is a fact about BIG
+    // organisations. A director at a 420-person company is two rungs from the CEO and in the
+    // room. The first version ignored size and deleted a genuine lead to prove it: a board
+    // member at edX (420 people) matched to its head of data science fell below the floor.
+    const bigRatio = investorTo('director', 20_000) / investorTo('cxo', 20_000);
+    const smallRatio = investorTo('director', 420) / investorTo('cxo', 420);
+    expect(smallRatio).toBeGreaterThan(bigRatio);
+    expect(smallRatio).toBeGreaterThan(0.6);
+  });
+
+  it('leaves two fund colleagues at full strength via their null seniority', () => {
+    // "Partner / Principal" at Samaipata is two fund colleagues, and `isInvestorRole`
+    // recognises the first title but not the second — so the match LOOKS asymmetric. What
+    // saves it is that investment roles carry a null seniority by design, and a null means no
+    // penalty. This is the hop fund-to-fund routing depends on.
+    const peers = scoreEntity(candidate({
+      from: affiliation({ roleRaw: 'Partner', seniority: null }),
+      to: affiliation({ roleRaw: 'Principal', seniority: null }),
+    }), cfg);
+    const oneSided = scoreEntity(candidate({
+      from: affiliation({ roleRaw: 'Partner', seniority: null }),
+      to: affiliation({ roleRaw: 'Software Engineer', seniority: { value: 'ic', confidence: 1 } }),
+    }), cfg);
+    expect(peers.factors.investorReach).toBe(1);
+    expect(peers.probability).toBeGreaterThan(oneSided.probability);
+  });
+
+  it('does not touch a pair with no investor on either side', () => {
+    const plain = scoreEntity(candidate({
+      from: affiliation({ roleRaw: 'Software Engineer' }),
+      to: affiliation({ roleRaw: 'Engineering Manager' }),
+    }), cfg);
+    expect(plain.factors.investorReach).toBe(1);
   });
 });

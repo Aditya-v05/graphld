@@ -184,6 +184,55 @@ one_tier_apart  = 1.1
 two_tiers_apart = 0.8
 far_apart       = 0.5
 
+# How far an investor's or board member's relationship actually reaches INTO a company,
+# by the seniority of the person on the other end.
+#
+# An investor's relationship is with the founders and the exec team. That is who they sit
+# across from at board meetings, who they diligence, who calls them. It is not the engineering
+# manager three levels down — and the current model could not tell those apart, because an
+# investor role and any counterparty at the same company produced the same twelve-person
+# "Investors and Board" cohort whoever the counterparty was.
+#
+# Measured on a live run: Jeffrey Bussgang as an INVESTOR in Codecademy (229 people) matched
+# Judah Anthony, an ENGINEERING MANAGER there, at 0.30 — fifth-best lead in the set. An
+# investor and an engineering manager at a 229-person company have very likely never spoken.
+# The same run had Bussgang as a BOARD MEMBER at edX matched to its Chief Data Scientist,
+# which is a real relationship, and the two scored identically. They should not.
+#
+# Applied only when the match is ASYMMETRIC — one side wearing the investor hat and the other
+# not. Two partners at the same fund are peers and keep full strength.
+#
+# AND SOFTENED AT SMALL COMPANIES, which is the correction that matters. The premise —
+# an investor knows the exec team and not the middle — is a fact about BIG organisations. A
+# director at a 420-person company is two rungs from the CEO and in the room; a director at
+# Citi is ten rungs down and invisible to the board. The first version of this table ignored
+# size and deleted a genuine lead to prove it: a board member at edX (420 people) matched to
+# its head of data science fell below the floor, which is the opposite of the intent.
+#
+# Below `soften_below` the discount is halved toward neutral: factor' = (factor + 1) / 2.
+[entity.investor_reach]
+soften_below = 500
+founder   = 1.0
+cxo       = 1.0
+vp        = 0.7
+director  = 0.45
+manager   = 0.3
+lead      = 0.25
+senior_ic = 0.2
+ic        = 0.15
+# Seniority undetermined means NO PENALTY, and that is load-bearing rather than lenient.
+#
+# Investment and governance roles are deliberately left with a null seniority elsewhere in
+# the pipeline — they have no employment rank, and the LLM is explicitly barred from filling
+# one in. So a null here almost always marks the OTHER SIDE AS A FELLOW INVESTOR, and the
+# match is really symmetric: "Partner / Principal" at Samaipata is two fund colleagues, and
+# `isInvestorRole` recognises the first title but not the second. Penalising that would undo
+# the fund-to-fund hop that graph expansion depends on.
+#
+# The cost is that a genuinely unranked OPERATING employee escapes the discount. That is the
+# conservative direction — it loses precision rather than fabricating a relationship.
+unknown   = 1.0
+
 [entity.recency]
 # Whole years since the later of the two affiliations ended.
 buckets = [

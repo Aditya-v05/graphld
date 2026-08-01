@@ -4,6 +4,7 @@ import type { Edge, EntityKind, Location_ } from '../types.js';
 import { seniorityTier } from '../types.js';
 import type { ScoringConfig } from './config.js';
 import { bucketFactor, functionRelation, gapFactor, labelFixesWindow } from './config.js';
+import { isInvestorRole } from '../normalize/roles.js';
 
 /**
  * No adjustment. Used wherever a factor's design-table cell is genuinely
@@ -112,6 +113,30 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
   // exists to price SEQUENTIAL affiliations and must never touch an overlapping one.
   const gap = selfDated ? 1 : gapFactor(c.overlap.months > 0 ? 0 : c.gapMonths, c.sizeEst, cfg);
 
+  // How far an investor's relationship actually reaches into a company.
+  //
+  // An investor sits across the table from founders and the exec team; that is who they
+  // diligence and who calls them. It is not the engineering manager three levels down — and
+  // nothing here could tell those apart, because an investor role plus any counterparty at
+  // the same company produced the same twelve-person "Investors and Board" cohort whoever the
+  // counterparty was. Live: Bussgang as an INVESTOR in Codecademy matched its ENGINEERING
+  // MANAGER at 0.30, scoring identically to Bussgang as a BOARD MEMBER at edX matched to its
+  // Chief Data Scientist. Only the second is a relationship.
+  //
+  // Applied only when the match is ASYMMETRIC. Two partners at the same fund are peers and
+  // keep full strength, which is what makes the fund-to-fund hop still work.
+  const fromInvestor = isInvestorRole(c.from.roleRaw);
+  const toInvestor = isInvestorRole(c.to.roleRaw);
+  let investorReach = 1;
+  if (fromInvestor !== toInvestor) {
+    const tier = cfg.entity.investorReach[(fromInvestor ? c.to.seniority?.value : c.from.seniority?.value) ?? 'unknown'];
+    // Softened at a small company. The premise — an investor knows the exec team, not the
+    // middle — is a fact about BIG organisations. A director at a 420-person company is two
+    // rungs from the CEO and in the room; a director at Citi is invisible to the board.
+    const small = c.sizeEst !== null && c.sizeEst < cfg.entity.investorReach.softenBelow;
+    investorReach = small ? (tier + 1) / 2 : tier;
+  }
+
   const funcRel = functionRelation(c.from.function?.value ?? null, c.to.function?.value ?? null, cfg);
   const fn = cfg.entity.function[funcRel];
 
@@ -124,7 +149,7 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
 
   const intervalConfidence = selfDated ? 1 : c.overlap.confidence;
 
-  const raw = base * size * duration * gap * fn * seniority * recency * intervalConfidence;
+  const raw = base * size * duration * gap * fn * seniority * recency * intervalConfidence * investorReach;
   const probability = Math.min(cfg.edgeClamp, raw);
 
   return {
@@ -132,7 +157,7 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
     fromPersonId: c.fromPersonId,
     toPersonId: c.toPersonId,
     probability,
-    factors: { base, size, duration, gap, function: fn, seniority, recency, intervalConfidence },
+    factors: { base, size, duration, gap, function: fn, seniority, recency, intervalConfidence, investorReach },
     evidence: {
       kind: 'entity',
       entityId: c.entityId,
