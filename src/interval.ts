@@ -18,11 +18,36 @@ export function toMonthIndex(ym: YearMonth): number {
 
 type Resolved = { at: number; penalty: number };
 
+/**
+ * The month a year-only date resolves to: July, the middle of the year.
+ *
+ * This replaces a deliberately pessimistic convention — a year-only START became December
+ * and a year-only END became January, the pair that minimises the computed overlap. The
+ * stated reason was that the failure mode to guard against is inflated overlap, never missed
+ * overlap. That is a defensible instinct and it produced a DOUBLE PENALTY, because the same
+ * uncertainty is already priced by `YEAR_ONLY_PENALTY` on the interval confidence.
+ *
+ * Measured: two people both writing "2019 - 2021" at one employer computed to 13 months of
+ * overlap at confidence 0.66, a combined time multiplier of 0.656. The same pair writing
+ * "Jan 2019 - Jan 2021" computed to 24 months at confidence 1.00, a multiplier of 1.250.
+ * Typing the month was worth 90% more score — which is evidence about somebody's data-entry
+ * habits, not about their relationship.
+ *
+ * The narrow version of this was already known and patched: real YC batchmates computed to
+ * ZERO months and scored 0.005, and `self_dated_kinds` fixed it by switching duration off
+ * entirely for accelerator batches, cohorts and fellowships. That was an admission the double
+ * penalty exists, applied to three entity kinds and left in place for every ordinary employer.
+ *
+ * Uncertainty belongs in exactly one place. The midpoint is the expected value of an unknown
+ * month, and `intervalConfidence` carries the fact that it is a guess.
+ */
+const YEAR_ONLY_MIDPOINT = 7;
+
 function resolveStartEndpoint(e: Endpoint, fallbackStart: number): Resolved {
   if (e.kind === 'known') {
     if (e.at.month === undefined) {
-      // Year only: assume December — the latest possible start, minimising overlap.
-      return { at: e.at.year * 12 + 12, penalty: YEAR_ONLY_PENALTY };
+      // Midpoint, not the latest possible start. See YEAR_ONLY_MIDPOINT.
+      return { at: e.at.year * 12 + YEAR_ONLY_MIDPOINT, penalty: YEAR_ONLY_PENALTY };
     }
     return { at: toMonthIndex(e.at), penalty: 1 };
   }
@@ -34,8 +59,8 @@ function resolveEndEndpoint(e: Endpoint, start: number, now: YearMonth): Resolve
   if (e.kind === 'current') return { at: toMonthIndex(now), penalty: 1 };
   if (e.kind === 'known') {
     if (e.at.month === undefined) {
-      // Year only: assume January — the earliest possible end, minimising overlap.
-      return { at: e.at.year * 12 + 1, penalty: YEAR_ONLY_PENALTY };
+      // Midpoint, not the earliest possible end. See YEAR_ONLY_MIDPOINT.
+      return { at: e.at.year * 12 + YEAR_ONLY_MIDPOINT, penalty: YEAR_ONLY_PENALTY };
     }
     return { at: toMonthIndex(e.at), penalty: 1 };
   }

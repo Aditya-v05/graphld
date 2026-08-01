@@ -54,21 +54,50 @@ describe('overlapMonths — current end', () => {
   });
 });
 
-describe('overlapMonths — year-only endpoints resolve pessimistically', () => {
-  it('treats a year-only start as December and penalises confidence', () => {
+describe('overlapMonths — a year-only endpoint resolves to the MIDPOINT', () => {
+  // These tests used to specify the opposite: a year-only start became December and a
+  // year-only end became January, the pair that minimises the computed overlap, on the
+  // reasoning that inflated overlap is the dangerous direction.
+  //
+  // That produced a DOUBLE PENALTY, because the same uncertainty is already priced by
+  // YEAR_ONLY_PENALTY on the confidence. Two people both writing "2019 - 2021" computed to
+  // 13 months at confidence 0.66 — a combined time multiplier of 0.656 — while the same pair
+  // writing "Jan 2019 - Jan 2021" got 24 months at confidence 1.00, a multiplier of 1.250.
+  // Typing the month was worth 90% more score, which is evidence about data-entry habits and
+  // not about a relationship. Uncertainty belongs in exactly one place.
+
+  it('resolves a year-only start to July, not December', () => {
     const a = iv(knownAt(2018), knownAt(2020, 12));
     const b = iv(knownAt(2018, 1), knownAt(2020, 12));
     const r = overlapMonths(a, b, NOW);
-    expect(r.months).toBe(24);
+    expect(r.months).toBe(29);
     expect(r.confidence).toBeCloseTo(0.9, 5);
   });
 
-  it('treats a year-only end as January and penalises confidence', () => {
+  it('resolves a year-only end to July, not January', () => {
     const a = iv(knownAt(2018, 1), knownAt(2020));
     const b = iv(knownAt(2018, 1), knownAt(2020, 12));
     const r = overlapMonths(a, b, NOW);
-    expect(r.months).toBe(24);
+    expect(r.months).toBe(30);
     expect(r.confidence).toBeCloseTo(0.9, 5);
+  });
+
+  it('gives a fully year-only pair the span they actually claim', () => {
+    // "2019 - 2021" on both sides is really about 24 months, and it now computes as 24.
+    const both = iv(knownAt(2019), knownAt(2021));
+    const r = overlapMonths(both, both, NOW);
+    expect(r.months).toBe(24);
+    // Still discounted for being a guess — once, via confidence.
+    expect(r.confidence).toBeCloseTo(0.9 ** 4, 5);
+  });
+
+  it('prices the uncertainty ONLY through confidence, not through a shortened span', () => {
+    const yearOnly = iv(knownAt(2019), knownAt(2021));
+    const dated = iv(knownAt(2019, 7), knownAt(2021, 7));
+    expect(overlapMonths(yearOnly, yearOnly, NOW).months)
+      .toBe(overlapMonths(dated, dated, NOW).months);
+    expect(overlapMonths(yearOnly, yearOnly, NOW).confidence)
+      .toBeLessThan(overlapMonths(dated, dated, NOW).confidence);
   });
 });
 
@@ -157,11 +186,12 @@ describe('gapMonths', () => {
     expect(gapMonths(a, b, NOW)).toBe(156);
   });
 
-  it('uses the same pessimistic endpoint resolution as overlapMonths', () => {
-    // Year-only start resolves to December, so the gap shrinks rather than grows.
+  it('uses the same midpoint endpoint resolution as overlapMonths', () => {
+    // Both functions must read a year-only date identically, or an interval could show
+    // neither an overlap nor a gap — or worse, both.
     const a = iv(knownAt(2016, 1), knownAt(2019, 3));
     const yearOnly = iv(knownAt(2020), knownAt(2022, 1));
-    const explicit = iv(knownAt(2020, 12), knownAt(2022, 1));
+    const explicit = iv(knownAt(2020, 7), knownAt(2022, 1));
     expect(gapMonths(a, yearOnly, NOW)).toBe(gapMonths(a, explicit, NOW));
   });
 
