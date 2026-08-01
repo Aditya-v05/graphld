@@ -11,6 +11,8 @@ import {
   INTERNSHIP_SIZE_HINT,
   CLASS_OF_SIZE_HINT,
   ROTATIONAL_PROGRAM_SIZE_HINT,
+  isInvestorRole,
+  matchUnit,
 } from '../../src/normalize/roles.js';
 import { LlmClient } from '../../src/providers/llm.js';
 import { DiskCache } from '../../src/providers/cache.js';
@@ -384,4 +386,62 @@ describe('ruleInferRole — country and region tails are never units', () => {
     const r = ruleInferRole('Analyst, Kraków');
     expect(r.narrower?.kind).toBe('company_unit');
   });
+})
+
+describe('professional-services partners and advisors are not investors', () => {
+  // A real 4,426-row list of bank and consultancy staff had 286 rows (6.5%) trip the
+  // investor test, essentially all wrongly. The damage was not a missing signal but a
+  // manufactured one: an investor role becomes an "Investors and Board" cohort of 12
+  // people, so two people wrongly tagged at one employer share a fake 12-person group.
+  // A Merrill Lynch seasonal intern and a Financial Solutions Advisor scored 0.92 that
+  // way and ranked first in the run.
+  it.each([
+    'Financial Solutions Advisor',
+    'Financial Advisor',
+    'Wealth Advisor',
+    'Client Advisor',
+    'Technical Advisor',
+    'Tax Partner',
+    'Audit Partner',
+    'Advisory Partner',
+    'Partner, Technology Consulting',
+    'Partner - Technology Risk',
+    'Partner | Technology Consulting',
+  ])('%s is not an investor role', (title) => {
+    expect(isInvestorRole(title)).toBe(false);
+  });
+
+  it.each([
+    'Partner',
+    'Venture Partner',
+    'Board Member',
+    'Angel Investor',
+    'Seed Investor',
+    'Investment Director',
+    'Advisory Board Member',
+  ])('%s is still an investor role', (title) => {
+    expect(isInvestorRole(title)).toBe(true);
+  });
+
+  it('keeps bare "Partner", because the title alone cannot settle it', () => {
+    // A fund's staff really are just "Partner at Samaipata" — the case that made investor
+    // detection worth building — and "Partner" is equally the standard title at EY.
+    // Disambiguating needs the employer's industry, which matchUnit does not have;
+    // isInvestorFirm is applied by the expansion gate instead.
+    expect(isInvestorRole('Partner')).toBe(true);
+  });
+
+  it('does not file a professional-services title into an Investors and Board cohort', () => {
+    // The fake 12-person cohort is the specific harm. A consultancy partner must not land
+    // in it. Landing in a real named unit instead is correct and useful: two EY people both
+    // in "Technology Consulting" genuinely do share a unit.
+    const consulting = matchUnit('Partner, Technology Consulting');
+    expect(consulting?.label).not.toBe('Investors and Board');
+    expect(consulting).toMatchObject({ kind: 'company_unit', label: 'Technology Consulting' });
+
+    // A retail-finance advisor yields no narrower unit at all, which is right — the title
+    // says nothing about which part of the bank they sit in.
+    expect(matchUnit('Financial Advisor')).toBeNull();
+  });
 });
+;

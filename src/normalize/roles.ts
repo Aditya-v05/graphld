@@ -128,6 +128,32 @@ const INVESTOR_ROLE_RE =
  * Partner". But it collides with an entire family of go-to-market roles, and calling
  * a Channel Partner Manager an investor would be worse than missing a real one.
  */
+/**
+ * Titles that contain "partner" or "advisor" while describing PROFESSIONAL SERVICES.
+ *
+ * A separate problem from `PARTNERSHIP_JOB_RE`, which handles go-to-market roles. This one
+ * is about the fact that "Partner" is the standard title at an accountancy or consultancy
+ * as much as at a fund, and "Advisor" is an ordinary retail-finance job title.
+ *
+ * Measured on a real 4,426-row account list of bank and consultancy staff: 286 rows (6.5%)
+ * tripped the investor test, essentially all of them wrongly — "Partner, Technology
+ * Consulting" and "Partner - Technology Risk" at EY, "Tax Partner", "Audit Partner",
+ * "Financial Advisor", "Wealth Advisor", "Client Advisor".
+ *
+ * The consequence was not a missing signal but a manufactured one. An investor role is
+ * filed into an "Investors and Board" cohort sized at 12 people, so two people wrongly
+ * tagged at the same employer share a fake 12-person group. A Merrill Lynch seasonal intern
+ * and a Financial Solutions Advisor scored 0.92 that way and ranked FIRST in the run.
+ *
+ * Bare "Partner" is deliberately NOT excluded here. It cannot be resolved from the title —
+ * a fund's staff really are just "Partner at Samaipata", which is the case that made
+ * investor detection worth building. Disambiguating that needs the employer's industry,
+ * which `matchUnit` does not have; `isInvestorFirm` is applied by the expansion gate
+ * instead. Only the QUALIFIED forms are settled here, and they cover the bulk.
+ */
+const PROFESSIONAL_SERVICES_RE =
+  /\b(?:tax|audit|assurance|advisory|consulting|actuarial|transaction|deal|risk|legal|insurance|mortgage|wealth|financial|client|technical|solutions|trusted|business|career|academic|student|security|engineering|product|marketing|sales|talent|hr)\s+(?:partner|advisor|adviser)\b|\bpartner\s*[,|/-]?\s*(?:\w+\s+){0,3}(?:consulting|consultancy|advisory|risk|assurance|audit|tax|technology|digital|strategy)\b|\b(?:partner|advisor|adviser)\s+(?:in\s+)?(?:charge\s+of\s+)?(?:tax|audit|assurance|consulting|advisory|risk)\b/i;
+
 const PARTNERSHIP_JOB_RE =
   /\bpartner(?:ship)?s?\s+(?:manager|lead|director|marketing|sales|success|operations|development|enablement|specialist|account)\b|\b(?:channel|alliance|alliances|strategic|technology|solution|solutions|referral|reseller|integration|ecosystem)\s+partner/i;
 
@@ -137,7 +163,12 @@ const PARTNERSHIP_JOB_RE =
  * an individual contributor.
  */
 export function isInvestorRole(roleRaw: string): boolean {
+  // Both guards, and for the same reason in both directions: this function decides
+  // expansion (whose employer is worth a roster fetch) as well as cohort membership, and a
+  // consultancy partner tagged as an investor sends us fetching EY's roster as if it were
+  // a fund.
   if (PARTNERSHIP_JOB_RE.test(roleRaw)) return false;
+  if (PROFESSIONAL_SERVICES_RE.test(roleRaw)) return false;
   return INVESTOR_ROLE_RE.test(roleRaw);
 }
 export const ROTATIONAL_PROGRAM_SIZE_HINT = 40;
@@ -171,7 +202,7 @@ type Narrower = NonNullable<RoleFacts['narrower']>;
 function matchCohort(roleRaw: string): Narrower | null {
   // Checked before the founding-team rule, because "Founding Investor" and
   // "Founding Advisor" are investment relationships rather than founding team.
-  if (INVESTOR_ROLE_RE.test(roleRaw)) {
+  if (INVESTOR_ROLE_RE.test(roleRaw) && !PROFESSIONAL_SERVICES_RE.test(roleRaw)) {
     return {
       kind: 'company_cohort',
       label: 'Investors and Board',
@@ -312,7 +343,7 @@ function matchesAnyFunctionRule(phrase: string): boolean {
   return FUNCTION_RULES.some(([re]) => re.test(phrase));
 }
 
-function matchUnit(roleRaw: string): Narrower | null {
+export function matchUnit(roleRaw: string): Narrower | null {
   const candidates: string[] = [];
 
   const paren = /\(([^)]*)\)/.exec(roleRaw);
