@@ -295,5 +295,21 @@ for (const h of hits.sort((a, b) => b.score - a.score)) {
 }
 writeFileSync(join(outDir, 'paths.csv'), csvOut.join('\n'));
 
-lap(`wrote ${outDir}/by-target.md, ${outDir}/by-champion.md, ${outDir}/paths.csv`);
+// The targets that only a BRIDGE can reach, as stage 2's input. Written as a CSV rather
+// than a count because stage 2 has to act on them one by one, and because it lets the
+// stage 2 cost be computed from the real list instead of estimated.
+const rowByUrl = new Map(sample.map((r) => [r.linkedinUrl, r] as const));
+const unreach = ['target_name,target_title,target_company,target_domain,target_headcount,target_url'];
+for (const url of accounting.noOverlap) {
+  const r = rowByUrl.get(url);
+  if (r === undefined) continue;
+  const cell = (x: string): string => `"${x.replace(/"/g, '""')}"`;
+  unreach.push([
+    cell(r.name), cell(r.jobTitle), cell(r.company), cell(r.domain ?? ''),
+    String(r.headcount ?? ''), cell(r.linkedinUrl),
+  ].join(','));
+}
+writeFileSync(join(outDir, 'unreachable.csv'), unreach.join('\n'));
+
+lap(`wrote ${outDir}/by-target.md, ${outDir}/by-champion.md, ${outDir}/paths.csv, ${outDir}/unreachable.csv`);
 console.log(`\n${hits.length} path(s) above the display floor of ${app.displayFloor}.`);

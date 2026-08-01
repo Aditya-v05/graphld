@@ -74,9 +74,15 @@ export function peopleSearchBody(opts: {
   page: number;
   perPage?: number;
   departments?: string[];
+  /** Job-title contains-match, as the Apollo UI's title filter. */
+  titles?: string[];
+  /** Free text over the whole person record — including, we hope, past employers and schools. */
+  keywords?: string;
+  /** Several domains in one query, so one keyword sweep can cover every target account. */
+  domains?: string[];
 }): Record<string, unknown> {
   const body: Record<string, unknown> = {
-    q_organization_domains_list: [opts.domain],
+    q_organization_domains_list: opts.domains ?? [opts.domain],
     page: opts.page,
     per_page: Math.min(opts.perPage ?? APOLLO_MAX_PER_PAGE, APOLLO_MAX_PER_PAGE),
     display_mode: 'explorer_mode',
@@ -94,6 +100,8 @@ export function peopleSearchBody(opts: {
   if (opts.departments && opts.departments.length > 0) {
     body['person_department_or_subdepartments'] = opts.departments;
   }
+  if (opts.titles && opts.titles.length > 0) body['person_titles'] = opts.titles;
+  if (opts.keywords !== undefined && opts.keywords.trim() !== '') body['q_keywords'] = opts.keywords.trim();
   return body;
 }
 
