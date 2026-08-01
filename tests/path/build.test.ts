@@ -3,7 +3,7 @@ import { currentEnd, knownAt } from '../../src/types.js';
 import type { Edge } from '../../src/types.js';
 import { loadScoringConfig } from '../../src/score/config.js';
 import { buildPaths, combineEdges, pathCost } from '../../src/path/build.js';
-import { affiliation, edge as edgeFixture, entity, NOW, person } from './fixtures.js';
+import { affiliation, edge as edgeFixture, entity, entityEvidence, NOW, person } from './fixtures.js';
 
 const cfg = loadScoringConfig();
 const TTL_DAYS = 30;
@@ -340,9 +340,13 @@ describe('combineEdges', () => {
     expect(combineEdges([], cfg)).toBeNull();
   });
 
+  /** Distinct organisations: noisy-OR combines INDEPENDENT evidence, one signal per org. */
+  const orgEdge = (probability: number, org: string): Edge =>
+    edgeFixture({ probability, evidence: entityEvidence({ entityId: `company:domain:${org}.com`, entityName: org }) });
+
   it('combines two edges by noisy-OR, raising the score above either standalone edge', () => {
-    const strong = edgeFixture({ probability: 0.6, fromPersonId: 'a', toPersonId: 'b' });
-    const weak = edgeFixture({ probability: 0.4, fromPersonId: 'a', toPersonId: 'b' });
+    const strong = orgEdge(0.6, 'stripe');
+    const weak = orgEdge(0.4, 'globex');
     const result = combineEdges([weak, strong], cfg)!;
 
     const weights = cfg.corroboration.edgeWeights;
@@ -353,8 +357,8 @@ describe('combineEdges', () => {
   });
 
   it('picks the strongest edge as primary and attaches the rest as corroborating', () => {
-    const strong = edgeFixture({ probability: 0.6 });
-    const weak = edgeFixture({ probability: 0.3 });
+    const strong = orgEdge(0.6, 'stripe');
+    const weak = orgEdge(0.3, 'globex');
     const result = combineEdges([weak, strong], cfg)!;
     expect(result.corroborating).toHaveLength(1);
     expect(result.corroborating![0]).toBe(weak);
@@ -364,7 +368,7 @@ describe('combineEdges', () => {
 
   it('caps the noisy-OR combination at cfg.corroboration.maxEdges', () => {
     const probs = [0.6, 0.5, 0.45, 0.4, 0.35]; // one more than the default maxEdges (4)
-    const edges: Edge[] = probs.map((p) => edgeFixture({ probability: p }));
+    const edges: Edge[] = probs.map((p, i) => orgEdge(p, `org${i}`));
     const result = combineEdges(edges, cfg)!;
 
     const weights = cfg.corroboration.edgeWeights;
@@ -375,6 +379,48 @@ describe('combineEdges', () => {
     });
     const expected = Math.min(cfg.edgeClamp, 1 - survival);
     expect(result.probability).toBeCloseTo(expected, 12);
+  });
+
+  it('does not stack several candidates from the SAME organisation', () => {
+    // One shared employer produced four "independent" signals — the function slice, the
+    // parent company, and one per overlapping stint — and noisy-OR multiplied them. A
+    // Cognizant pair scored 0.65 off a 139,212-person employer that way. Restating the same
+    // fact is not corroboration.
+    const a = orgEdge(0.6, 'cognizant');
+    const b = edgeFixture({
+      probability: 0.5,
+      evidence: entityEvidence({ entityId: 'company:domain:cognizant.com', entityName: 'Cognizant', months: 12 }),
+    });
+    const result = combineEdges([a, b], cfg)!;
+    expect(result.probability).toBe(0.6);
+    // Still shown, because it is real evidence — it just does not raise the number.
+    expect(result.corroborating).toHaveLength(1);
+    expect(result.factors.corroboratingEdges).toBe(0);
+  });
+
+  it('groups a function slice with its parent company', () => {
+    // "JPMorgan Chase engineering" and "JPMorgan Chase" are one relationship, and the top
+    // result of a real run was padded with three restatements of its own top line.
+    const parent = orgEdge(0.55, 'jpmorgan');
+    const slice = edgeFixture({
+      probability: 0.5,
+      evidence: entityEvidence({
+        entityId: 'company_function:company:domain:jpmorgan.com|engineering',
+        entityName: 'JPMorgan engineering', entityKind: 'company_function',
+      }),
+    });
+    expect(combineEdges([parent, slice], cfg)!.probability).toBe(0.55);
+  });
+
+  it('lets a recommendation corroborate a shared employer', () => {
+    // A recommendation is a fact about two PEOPLE, not about a place, so it is genuinely
+    // independent of wherever they worked together.
+    const employer = orgEdge(0.5, 'stripe');
+    const rec = edgeFixture({
+      kind: 'recommendation', probability: 0.5,
+      evidence: { kind: 'recommendation', direction: 'written', entityId: null, textPresent: true },
+    });
+    expect(combineEdges([employer, rec], cfg)!.probability).toBeGreaterThan(0.5);
   });
 
   it('applies descending weights: an earlier (stronger) edge counts more than a later one of equal probability', () => {

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type { EntityKind } from './types.js';
+import { ENTITY_KINDS, type EntityKind } from './types.js';
 
 export type AliasMap = Record<string, string>;
 
@@ -169,6 +169,33 @@ export function drainUnresolved(): string[] {
 /** Separates a child entity's kind and parent id from its label. */
 /** Separator between a child entity's parent id and its label. */
 export const CHILD_SEP = '|';
+
+/**
+ * The root organisation an entity id belongs to.
+ *
+ * A child id is `<childKind>:<parentId>|<label>`, so "JPMorgan Chase engineering" and
+ * "JPMorgan Chase" both reduce to the same company. Used to stop one relationship being
+ * counted as several independent pieces of evidence.
+ *
+ * The need for this came out of a real run. Corroboration is noisy-OR over the strongest
+ * four candidates, and it had no notion of which organisation a candidate belonged to — so
+ * a pair who shared one employer produced FOUR "independent" signals: the function slice,
+ * the parent company, and one per overlapping stint. A Cognizant pair scored 0.65 off a
+ * 139,212-person employer that way, and every top result was padded with three restatements
+ * of its own top line.
+ */
+export function rootOrganisationId(entityId: string): string {
+  const head = entityId.split(CHILD_SEP)[0] ?? entityId;
+  const colon = head.indexOf(':');
+  if (colon === -1) return head;
+  const rest = head.slice(colon + 1);
+  // A child id nests its parent's full id, which begins with a kind token. Anything else
+  // (`name:...`, `domain:...`) means this id is already a root.
+  for (const kind of ENTITY_KINDS) {
+    if (rest.startsWith(`${kind}:`)) return rootOrganisationId(rest);
+  }
+  return head;
+}
 
 /**
  * Canonical id for any entity kind. Ids are kind-prefixed so a company and a

@@ -343,6 +343,38 @@ function matchesAnyFunctionRule(phrase: string): boolean {
   return FUNCTION_RULES.some(([re]) => re.test(phrase));
 }
 
+/**
+ * Single words that are a job GRADE or a whole function, never a team name.
+ *
+ * "Manager, Projects" is a standard Cognizant job grade held by thousands of people, and it
+ * was being read as a named team called "Projects" — then sized by the kind prior at ~120
+ * people, out of a company of 121,054. That fabricated a 120-person shared team and scored
+ * 0.72, third in a real run.
+ *
+ * Function names are here for a different reason: a `company_function` entity already covers
+ * "Engineering", so also minting a `company_unit` called "Engineering" double-counts one
+ * relationship as two pieces of independent evidence.
+ *
+ * Only single-word labels are checked. Real teams are specific and multi-word — "Core
+ * Banking Technology", "Global Markets", "Technology Consulting" — and those still pass.
+ */
+const GENERIC_UNIT_LABELS = new Set([
+  'projects', 'project', 'programs', 'program', 'delivery', 'services', 'service',
+  'operations', 'technology', 'engineering', 'product', 'sales', 'marketing', 'finance',
+  'legal', 'design', 'research', 'development', 'support', 'strategy', 'consulting',
+  'audit', 'risk', 'compliance', 'quality', 'administration', 'business', 'corporate',
+  'general', 'staff', 'resources', 'systems', 'solutions', 'data', 'digital', 'cloud',
+  'security', 'infrastructure', 'platform', 'analytics', 'accounting', 'hr', 'it',
+]);
+
+/** A unit label worth minting an entity for: not a bare grade word or function name. */
+export function isSpecificUnitLabel(label: string): boolean {
+  const t = label.trim().toLowerCase();
+  if (t === '') return false;
+  if (!t.includes(' ') && GENERIC_UNIT_LABELS.has(t)) return false;
+  return true;
+}
+
 export function matchUnit(roleRaw: string): Narrower | null {
   const candidates: string[] = [];
 
@@ -369,6 +401,12 @@ export function matchUnit(roleRaw: string): Narrower | null {
       // A tail naming a rank is a continuation of the job title, not a team. Nick
       // Voll's "Strategic Partnerships Lead" became a unit that does not exist.
       if (namesAJob(label)) {
+        recordUnclassifiedTail(roleRaw);
+        continue;
+      }
+      // A bare grade word or function name is not a team. "Manager, Projects" was minting a
+      // 120-person unit called "Projects" out of a 121,054-person company.
+      if (!isSpecificUnitLabel(label)) {
         recordUnclassifiedTail(roleRaw);
         continue;
       }
@@ -399,7 +437,8 @@ export function matchUnit(roleRaw: string): Narrower | null {
     !whole.includes('(') &&
     !namesAJob(whole) &&
     !matchesAnyFunctionRule(whole) &&
-    !isLocationOnly(whole)
+    !isLocationOnly(whole) &&
+    isSpecificUnitLabel(whole)
   ) {
     return { kind: 'company_unit', label: whole, sizeHint: null, sizeBasis: 'kind_prior' };
   }

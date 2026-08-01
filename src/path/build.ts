@@ -1,4 +1,5 @@
 import type { Edge, Entity, Path, Person, YearMonth } from '../types.js';
+import { rootOrganisationId } from '../entities.js';
 import { findEntityCandidates } from '../match/entity.js';
 import { findRecommendationEdges } from '../match/recommendation.js';
 import { findInternalCandidates } from '../match/internal.js';
@@ -38,13 +39,52 @@ export interface BuildInput {
  *
  * A single edge is returned unchanged — no `corroborating`, no additional
  * factors — since there is nothing to combine.
+ *
+ * ONE ORGANISATION CONTRIBUTES ONE SIGNAL. Candidates are grouped by
+ * `rootOrganisationId` and only the strongest from each group enters the noisy-OR;
+ * the rest are still attached for display, because they are real evidence, but they
+ * no longer multiply the score.
+ *
+ * Without this, one shared employer produced four "independent" corroborating
+ * signals — the function slice, the parent company, and one per overlapping stint —
+ * and noisy-OR stacked them. Measured on a real run: a Cognizant pair scored 0.65
+ * off a 139,212-person employer, and every top result was padded with three
+ * restatements of its own top line. Correlated signals are already discounted by
+ * descending weights, but restating the SAME fact is not correlation, it is
+ * double-counting.
  */
 export function combineEdges(edges: Edge[], cfg: ScoringConfig): Edge | null {
   if (edges.length === 0) return null;
   if (edges.length === 1) return edges[0]!;
 
   const sorted = [...edges].sort((a, b) => b.probability - a.probability);
-  const used = sorted.slice(0, cfg.corroboration.maxEdges);
+
+  // Strongest per organisation, in descending order. A recommendation carries no entity, so
+  // it keys on itself and always counts — it is a fact about two people, not about a place.
+  const seenOrg = new Set<string>();
+  const distinct: Edge[] = [];
+  const restated: Edge[] = [];
+  for (const e of sorted) {
+    const ev = e.evidence;
+    const key = ev.kind === 'recommendation'
+      ? `recommendation:${ev.direction}`
+      : rootOrganisationId(ev.entityId);
+    if (seenOrg.has(key)) { restated.push(e); continue; }
+    seenOrg.add(key);
+    distinct.push(e);
+  }
+
+  if (distinct.length === 1) {
+    const only = distinct[0]!;
+    // Nothing to combine, but the restatements are still worth showing.
+    return restated.length === 0 ? only : {
+      ...only,
+      corroborating: restated,
+      factors: { ...only.factors, corroboratingEdges: 0, standalone: only.probability },
+    };
+  }
+
+  const used = distinct.slice(0, cfg.corroboration.maxEdges);
   const weights = cfg.corroboration.edgeWeights;
 
   let survivalProduct = 1;
@@ -56,7 +96,9 @@ export function combineEdges(edges: Edge[], cfg: ScoringConfig): Edge | null {
   const combined = Math.min(cfg.edgeClamp, 1 - survivalProduct);
 
   const primary = used[0]!;
-  const corroborating = used.slice(1);
+  // Everything else is shown: the organisations that counted, plus the restatements that
+  // did not. Only the former affected the number above.
+  const corroborating = [...used.slice(1), ...distinct.slice(cfg.corroboration.maxEdges), ...restated];
 
   return {
     ...primary,

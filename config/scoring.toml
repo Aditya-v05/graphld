@@ -70,8 +70,20 @@ school            = 0.12
 [entity.size]
 # People in the entity at the time of the affiliation — the discriminating
 # term that lets a narrow team at a huge company score like the small group
-# it actually was. `unknown` sits close to the middle-small end rather than
-# the huge end: unresolvable size is uncertainty, not hugeness.
+# it actually was.
+#
+# `unknown` LEANS LARGE. It used to be 0.85, which scores an unresolvable
+# company like a ~700-person one, on the reasoning that unresolvable size is
+# uncertainty rather than hugeness. Measured against a real run, that reasoning
+# was backwards: the companies that fail to resolve are overwhelmingly the big
+# ones, because they carry many name variants and no clean page match. A
+# JPMorgan pair took 0.85 where the >2000 bucket gives 0.45, and the resulting
+# 0.89 was the TOP result in a 489-target run — ranked first on missing data.
+#
+# The error is also asymmetric. Inflating a huge company invents a relationship
+# that is not there; deflating a small one merely buries a real path a little.
+# A wrong warm intro is worse than a missing one, so an unknown size now sits
+# just above the huge bucket rather than near the middle.
 buckets = [
   { max = 10, factor = 2.4 },
   { max = 40, factor = 2.0 },
@@ -80,7 +92,7 @@ buckets = [
   { max = 2000, factor = 0.7 },
 ]
 above   = 0.45
-unknown = 0.85
+unknown = 0.55
 
 [entity.duration]
 # Whole months of overlap.
