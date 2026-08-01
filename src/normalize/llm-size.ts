@@ -145,3 +145,124 @@ export async function estimateHeadcounts(
 
   return out;
 }
+
+
+/**
+ * Headcounts AT A PAST MOMENT, for companies whose size then is not today's size.
+ *
+ * `estimateHeadcountThen` reaches the past by dividing today's headcount by a compounding
+ * growth rate. That encodes an assumption — companies only ever grow — and it fails hard on
+ * one that shrank. Twitter is the worst case available: stored at 980 today after the
+ * layoffs took it from ~7,500, aged back eight years it comes out at 320, and the real
+ * figure was ~2,700 at IPO in November 2013. Off by nearly ten times, in the direction that
+ * INFLATES the edge, because a smaller shared employer scores higher.
+ *
+ * Recall suits this for the same two reasons current headcount does — the target is a
+ * bucket, not a number, and the companies where aging goes badly wrong are large and famous.
+ * "Roughly how big was Twitter in 2014" is a question a model answers well.
+ *
+ * The gate is the mirror of `acceptEstimate` and keeps the same one-directional property:
+ * see `acceptHistorical`.
+ */
+const HISTORICAL_SYSTEM = `You estimate how many people worked at an organisation IN A GIVEN YEAR.
+
+Return the organisation's approximate total headcount worldwide in that year, not today.
+
+Rules:
+- Answer only for organisations whose size in that year you actually know. Return null
+  otherwise — a null is a useful answer, and guessing is worse than declining.
+- Account for the fact that companies shrink as well as grow. Layoffs, divestitures and
+  collapses are common; do not assume the past was smaller than the present.
+- If the year predates the organisation's founding, return null.
+- confidence: 1.0 only when the figure is common knowledge for that year.`;
+
+const HISTORICAL_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['results'],
+  properties: {
+    results: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['index', 'headcount', 'confidence'],
+        properties: {
+          index: { type: 'integer' },
+          headcount: { type: ['integer', 'null'] },
+          confidence: { type: 'number' },
+        },
+      },
+    },
+  },
+} as const;
+
+/** One organisation at one moment. */
+export interface HistoricalAsk {
+  name: string;
+  year: number;
+}
+
+/** Cache- and log-friendly key for an ask. */
+export function historicalKey(a: HistoricalAsk): string {
+  return `${a.name.trim()}|${a.year}`;
+}
+
+/**
+ * Should a recalled historical figure replace the aged estimate?
+ *
+ * Only when it is BIGGER. Aging assumes growth, so it errs small exactly when a company
+ * shrank, and a too-small shared employer scores too high. Accepting only the larger figure
+ * therefore corrects the failure and cannot introduce the opposite one: a hallucination can
+ * bury a real path but never manufacture a warm intro.
+ */
+export function acceptHistorical(
+  recalled: SizeEstimate,
+  agedEstimate: number,
+  minConfidence = 0.7,
+): boolean {
+  return recalled.confidence >= minConfidence && recalled.headcount > agedEstimate;
+}
+
+/** Historical headcounts, keyed by `historicalKey`. Unfiltered — the caller applies the gate. */
+export async function estimateHeadcountsAt(
+  llm: Pick<LlmClient, 'structured'>,
+  asks: readonly HistoricalAsk[],
+): Promise<Map<string, SizeEstimate>> {
+  const seen = new Map<string, HistoricalAsk>();
+  for (const a of asks) {
+    if (a.name.trim() === '') continue;
+    seen.set(historicalKey(a), { name: a.name.trim(), year: a.year });
+  }
+  const unique = [...seen.values()].sort((x, y) => historicalKey(x).localeCompare(historicalKey(y)));
+  const out = new Map<string, SizeEstimate>();
+  if (unique.length === 0) return out;
+
+  const batches: HistoricalAsk[][] = [];
+  for (let i = 0; i < unique.length; i += SIZE_BATCH) batches.push(unique.slice(i, i + SIZE_BATCH));
+
+  const responses = await Promise.all(batches.map(async (batch) => {
+    const user = batch.map((a, i) => `${i}. ${a.name} in ${a.year}`).join('\n');
+    try {
+      return await llm.structured({
+        system: HISTORICAL_SYSTEM,
+        user,
+        schemaName: 'HistoricalHeadcountBatch',
+        schema: HISTORICAL_JSON_SCHEMA,
+        validate: (v) => ResultSchema.parse(v),
+      });
+    } catch {
+      return { results: [] };
+    }
+  }));
+
+  responses.forEach((parsed, b) => {
+    const batch = batches[b]!;
+    for (const r of parsed.results) {
+      const ask = batch[r.index];
+      if (ask === undefined || r.headcount === null) continue;
+      out.set(historicalKey(ask), { headcount: r.headcount, confidence: r.confidence });
+    }
+  });
+  return out;
+}

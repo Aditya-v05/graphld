@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Affiliation, Entity, Person } from '../../src/types.js';
 import { currentEnd, knownAt } from '../../src/types.js';
-import { fillMissingHeadcounts } from '../../src/pipeline/fill-sizes.js';
+import { applyHistoricalRatios, fillMissingHeadcounts } from '../../src/pipeline/fill-sizes.js';
 
 function aff(o: Partial<Affiliation> = {}): Affiliation {
   return {
@@ -99,5 +99,33 @@ describe('fillMissingHeadcounts', () => {
     });
     expect(r).toEqual({ asked: 1, applied: 0 });
     expect(entities.size).toBe(0);
+  });
+});
+
+describe('applyHistoricalRatios', () => {
+  const sized = (id: string, size: number): Affiliation =>
+    aff({ entityId: id, sizeEst: size, sizeBasis: 'headcount_aged' });
+
+  it('rescales a company AND its function slice by the same factor', () => {
+    // Correcting only the company left "Twitter · ~3372 (recalled)" beside "Twitter
+    // engineering · ~78 (kind_prior)" — and the slice, being smaller, is the edge that scores.
+    const p = person('a', [
+      sized('company:name:twitter', 319),
+      sized('company_function:company:name:twitter|engineering', 78),
+    ]);
+    const out = applyHistoricalRatios([p], new Map([['company:name:twitter', 11]]));
+    expect(out[0]!.affiliations[0]!.sizeEst).toBe(3509);
+    expect(out[0]!.affiliations[1]!.sizeEst).toBe(858);
+    expect(out[0]!.affiliations[1]!.sizeBasis).toBe('recalled_historical');
+  });
+
+  it('leaves a company with no correction alone', () => {
+    const p = person('a', [sized('company:name:acme', 500)]);
+    expect(applyHistoricalRatios([p], new Map([['company:name:other', 5]]))[0]!.affiliations[0]!.sizeEst).toBe(500);
+  });
+
+  it('never scales down, since every accepted ratio is above 1', () => {
+    const p = person('a', [sized('company:name:acme', 500)]);
+    expect(applyHistoricalRatios([p], new Map([['company:name:acme', 0.5]]))[0]!.affiliations[0]!.sizeEst).toBe(500);
   });
 });

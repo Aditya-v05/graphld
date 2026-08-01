@@ -113,7 +113,18 @@ export type ArtifactKind = 'patent' | 'publication' | 'project';
  * is a different kind of claim than 40 derived by ageing current headcount, and
  * the evidence line should be able to say which.
  */
-export type SizeBasis = 'provider' | 'title_cohort' | 'kind_prior' | 'headcount_aged';
+export type SizeBasis =
+  | 'provider'
+  | 'title_cohort'
+  | 'kind_prior'
+  | 'headcount_aged'
+  /**
+   * A headcount recalled for the year in question, rather than derived by aging today's
+   * figure backwards. Distinct because aging assumes companies only grow and is badly wrong
+   * for one that shrank — Twitter aged to 320 for 2014 where the truth was ~2,700 — so an
+   * operator reading the evidence needs to know which of the two produced the number.
+   */
+  | 'recalled_historical';
 
 export interface Entity {
   /**

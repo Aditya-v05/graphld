@@ -24,7 +24,7 @@ import {
 } from '../src/normalize/company.js';
 import { estimateSizes } from '../src/normalize/unitsize.js';
 import { demoteFalseInvestorCohorts, scaleCohortSizes } from '../src/normalize/cohorts.js';
-import { fillMissingHeadcounts } from '../src/pipeline/fill-sizes.js';
+import { applyHistoricalRatios, fillHistoricalSizes, fillMissingHeadcounts } from '../src/pipeline/fill-sizes.js';
 import { findBestPaths } from '../src/path/search.js';
 import { fetchBudget, gateExpansion, investorFundCandidates } from './../src/pipeline/expand.js';
 import { rankPaths } from '../src/path/rank.js';
@@ -60,6 +60,9 @@ const batchSize = Number(arg('batch') ?? 25);
 // investor to make the introduction first. Modelling them as a middle hop says that
 // honestly, and the score pays the extra hop.
 const expandFunds = process.argv.includes('--funds');
+// Recall a company's headcount FOR THE YEAR IN QUESTION rather than aging today's figure
+// backwards. Behind a flag so the two can be compared on the same sample.
+const useHistorical = process.argv.includes('--historical');
 
 const t0 = Date.now();
 const lap = (msg: string): void => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`);
@@ -220,20 +223,39 @@ await fillMissingHeadcounts({
   log: lap,
 });
 
+let historicalRatios = new Map<string, number>();
+if (useHistorical) {
+  const r = await fillHistoricalSizes({
+    llm, entities: entityMap, sides: [internalRaw, targetNorm.people, fundPeople], now, log: lap,
+  });
+  for (const ex of r.examples) lap(`    ${ex}`);
+  // Keyed under the CANONICAL id as well as the raw one. Ratios are computed before
+  // `canonicalizeCompanyIds` runs and applied after it, so a company whose id gets remapped
+  // would silently keep its aged size — which is exactly what happened to Twitter: the
+  // company edge stayed at ~319 while the correction sat unused under the old id.
+  historicalRatios = new Map(r.ratios);
+  for (const [id, ratio] of r.ratios) {
+    const canonical = canonicalIds.get(id);
+    if (canonical !== undefined) historicalRatios.set(canonical, ratio);
+  }
+}
+
 const correct = (people: Person[]): Person[] =>
   scaleCohortSizes(demoteFalseInvestorCohorts(people, entityMap), entityMap, cfg.entity.size.cohortShare);
 
 // ---- score ----
-const internal = estimateSizes(
+// Historical ratios apply AFTER sizing, so a company's function slices and units are
+// rescaled with it rather than keeping an aged base.
+const internal = applyHistoricalRatios(estimateSizes(
   correct(canonicalizeCompanyIds(internalRaw, canonicalIds)), entityMap, now, cfg.entity.functionShare,
-);
-const targets = estimateSizes(
+), historicalRatios);
+const targets = applyHistoricalRatios(estimateSizes(
   correct(canonicalizeCompanyIds(targetNorm.people, canonicalIds)), entityMap, now, cfg.entity.functionShare,
-);
+), historicalRatios);
 
-const fundIntermediates = fundPeople.length === 0 ? [] : estimateSizes(
+const fundIntermediates = fundPeople.length === 0 ? [] : applyHistoricalRatios(estimateSizes(
   correct(canonicalizeCompanyIds(fundPeople, canonicalIds)), entityMap, now, cfg.entity.functionShare,
-);
+), historicalRatios);
 if (fundIntermediates.length > 0) lap(`scoring with ${fundIntermediates.length} fund intermediate(s)`);
 
 const bySlug = new Map(targets.map((p) => [p.linkedinSlug, p] as const));

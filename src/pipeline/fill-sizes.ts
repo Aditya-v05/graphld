@@ -1,6 +1,11 @@
-import type { Entity, Person } from '../types.js';
+import type { Affiliation, Entity, Person, YearMonth } from '../types.js';
 import { parentOf } from '../entities.js';
-import { estimateHeadcounts } from '../normalize/llm-size.js';
+import {
+  acceptHistorical, estimateHeadcounts, estimateHeadcountsAt, historicalKey,
+  type HistoricalAsk,
+} from '../normalize/llm-size.js';
+import { estimateHeadcountThen, MAX_AGED_YEARS } from '../normalize/unitsize.js';
+import { endedYearsAgo } from '../interval.js';
 import type { LlmClient } from '../providers/llm.js';
 
 /**
@@ -94,4 +99,139 @@ export async function fillMissingHeadcounts(opts: {
   }
   opts.log?.(`  applied ${applied}, declined or rejected by the gate ${needSize.size - applied}`);
   return { asked: needSize.size, applied };
+}
+
+
+/**
+ * Only ask about a span that ended long enough ago for aging to be doing real work.
+ *
+ * Below this the aged figure and today's figure are close enough that a recalled number adds
+ * noise rather than accuracy.
+ */
+const HISTORICAL_MIN_YEARS_AGO = 5;
+
+/**
+ * Replace aged headcounts with recalled historical ones where aging went wrong.
+ *
+ * `estimateHeadcountThen` divides today's headcount by a compounding growth rate to reach the
+ * past, which assumes companies only ever grow. Twitter is stored at 980 after the layoffs
+ * took it from ~7,500; aged back eight years that becomes 320, and the real figure was ~2,700
+ * at IPO in 2013. The error direction INFLATES the edge, because a smaller shared employer
+ * scores higher — so this is not a cosmetic inaccuracy.
+ *
+ * Writes the result onto the affiliation's `sizeEst` directly, which is the existing hook:
+ * `estimateAffiliationSize` returns early when a size is already present, so a historical
+ * figure simply wins over the heuristic without touching the pure sizing function.
+ *
+ * Bounded three ways: only companies BOTH sides touched, only spans that ended at least
+ * `HISTORICAL_MIN_YEARS_AGO` ago, and only where the recalled figure is LARGER than the aged
+ * one (see `acceptHistorical`). The last is what keeps a hallucination from inventing a warm
+ * intro rather than merely burying one.
+ */
+export async function fillHistoricalSizes(opts: {
+  llm: Pick<LlmClient, 'structured'>;
+  entities: Map<string, Entity>;
+  sides: Person[][];
+  now: YearMonth;
+  log?: (message: string) => void;
+}): Promise<{ asked: number; applied: number; examples: string[]; ratios: Map<string, number> }> {
+  const { llm, entities, sides, now } = opts;
+
+  const sidesTouching = new Map<string, Set<number>>();
+  sides.forEach((people, i) => {
+    for (const p of people) {
+      for (const a of p.affiliations) {
+        if (a.entityKind !== 'company') continue;
+        const set = sidesTouching.get(a.entityId);
+        if (set === undefined) sidesTouching.set(a.entityId, new Set([i]));
+        else set.add(i);
+      }
+    }
+  });
+  const shared = new Set([...sidesTouching].filter(([, v]) => v.size >= 2).map(([k]) => k));
+
+  // One ask per (company, midpoint year). The midpoint is what the span is really about, and
+  // deduplicating on it keeps the cache hot across everybody who shared that employer.
+  const asks = new Map<string, HistoricalAsk>();
+  const targetsOf = new Map<string, { aff: Affiliation; person: Person }[]>();
+
+  for (const people of sides) {
+    for (const p of people) {
+      for (const a of p.affiliations) {
+        if (a.entityKind !== 'company' || !shared.has(a.entityId)) continue;
+        const ago = endedYearsAgo(a.interval, now);
+        if (ago === null || ago < HISTORICAL_MIN_YEARS_AGO) continue;
+        const start = a.interval.start.kind === 'known' ? a.interval.start.at.year : null;
+        if (start === null) continue;
+        const midpoint = Math.round(start + Math.min(ago, MAX_AGED_YEARS) / 2);
+        const name = entities.get(a.entityId)?.name ?? a.entityNameRaw;
+        const ask: HistoricalAsk = { name, year: Math.min(midpoint, now.year) };
+        const key = `${a.entityId}@${historicalKey(ask)}`;
+        asks.set(key, ask);
+        const list = targetsOf.get(key);
+        if (list === undefined) targetsOf.set(key, [{ aff: a, person: p }]);
+        else list.push({ aff: a, person: p });
+      }
+    }
+  }
+
+  if (asks.size === 0) return { asked: 0, applied: 0, examples: [], ratios: new Map() };
+  opts.log?.(`asking the model for ${asks.size} historical headcount(s)`);
+  const recalled = await estimateHeadcountsAt(llm, [...asks.values()]);
+
+  let applied = 0;
+  const examples: string[] = [];
+  const ratios = new Map<string, number>();
+  for (const [key, ask] of asks) {
+    const est = recalled.get(historicalKey(ask));
+    if (est === undefined) continue;
+    for (const { aff } of targetsOf.get(key) ?? []) {
+      const entityHeadcount = entities.get(aff.entityId)?.headcountCurrent ?? null;
+      const ago = endedYearsAgo(aff.interval, now);
+      const aged = estimateHeadcountThen(entityHeadcount, ago);
+      // No aged figure to beat means nothing was being claimed; leave it to the heuristic.
+      if (aged === null || !acceptHistorical(est, aged)) continue;
+      // Recorded as a RATIO rather than written straight onto the affiliation.
+      //
+      // Writing the company affiliation's size directly fixed only the company edge and left
+      // its function slice alone: `estimateSizes` derives a slice from the PARENT's aged
+      // headcount independently, so "Twitter · ~3372 (recalled)" sat next to "Twitter
+      // engineering · ~78 (kind_prior)" — and the slice, being smaller, is the edge that
+      // scores. A ratio applied after sizing corrects the company, its functions, its units
+      // and its cohorts together.
+      ratios.set(aff.entityId, est.headcount / aged);
+      applied += 1;
+      if (examples.length < 12) {
+        examples.push(`${ask.name} in ${ask.year}: aged ${aged} -> recalled ${est.headcount}`);
+      }
+    }
+  }
+  opts.log?.(`  applied ${applied} historical size(s) across ${ratios.size} company/companies`);
+  return { asked: asks.size, applied, examples, ratios };
+}
+
+/**
+ * Apply historical size corrections to already-sized people. Pure.
+ *
+ * Runs AFTER `estimateSizes`, so a company's function slices, named units and cohorts are all
+ * rescaled by the same factor as the company itself. Correcting only the company affiliation
+ * left "Twitter · ~3372 (recalled)" beside "Twitter engineering · ~78 (kind_prior)", and the
+ * slice is the smaller entity, so it is the one that scores.
+ *
+ * Only ever scales UP, since `acceptHistorical` accepts nothing else — every ratio is above 1.
+ */
+export function applyHistoricalRatios(people: Person[], ratios: Map<string, number>): Person[] {
+  if (ratios.size === 0) return people;
+  return people.map((p) => ({
+    ...p,
+    affiliations: p.affiliations.map((a) => {
+      if (a.sizeEst === null) return a;
+      // A child entity is rescaled by its parent company's ratio.
+      const own = ratios.get(a.entityId);
+      const parentId = parentOf(a.entityId);
+      const ratio = own ?? (parentId === null ? undefined : ratios.get(parentId));
+      if (ratio === undefined || ratio <= 1) return a;
+      return { ...a, sizeEst: Math.round(a.sizeEst * ratio), sizeBasis: 'recalled_historical' as const };
+    }),
+  }));
 }
