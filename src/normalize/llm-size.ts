@@ -161,6 +161,19 @@ export async function estimateHeadcounts(
  * bucket, not a number, and the companies where aging goes badly wrong are large and famous.
  * "Roughly how big was Twitter in 2014" is a question a model answers well.
  *
+ * VERIFIED AGAINST PRIMARY SOURCES, not against another model's recall. That distinction
+ * matters: the first pass of this work "checked" the model's output against the author's own
+ * knowledge, which is the same kind of source and therefore proves nothing. Checked properly:
+ *
+ *   JPMorgan 2020   aged 137,048  recalled 255,351  10-K says 255,351 exactly
+ *                                 https://www.sec.gov/Archives/edgar/data/19617/000001961721000236/jpm-20201231.htm
+ *   Twitter 2014    aged     320  recalled   3,583  S-1 says ~2,300 at Sept 2013, +87%/yr
+ *                                 https://www.sec.gov/Archives/edgar/data/1418091/000119312513390321/d564001ds1.htm
+ *
+ * So the aged figures were out by 1.9x and 11x, and recall landed on the disclosed number.
+ * A 97% acceptance rate across 669 asks is therefore evidence about the AGING MODEL being
+ * wrong, not merely about two estimators disagreeing.
+ *
  * The gate is the mirror of `acceptEstimate` and keeps the same one-directional property:
  * see `acceptHistorical`.
  */
