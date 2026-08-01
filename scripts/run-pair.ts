@@ -218,9 +218,19 @@ lap(`resolved ${companyRaw.length}/${wanted.size} company page(s)`);
   }
 }
 
-/** Hop ceiling. Bounds work only — every edge probability is below 1, so a longer
- * path scores lower on its own and the display floor prunes the merely-long. */
-const MAX_HOPS = 4;
+/**
+ * Hop ceiling.
+ *
+ * Three, because beyond that a path stops being an introduction. "My colleague knows
+ * someone who knows someone who knows the target" is a description of a social network,
+ * not a route anybody will actually walk. Three covers the shape that motivated deep
+ * search at all — Adrià -> Íñigo -> Luis -> Conor, our investor to his fund colleague to
+ * the target's board — and stops there.
+ *
+ * The score already discourages length on its own, since every edge probability is below
+ * 1, so this is a statement about usefulness rather than about arithmetic.
+ */
+const MAX_HOPS = 3;
 
 interface TargetOutcome {
   slug: string;
@@ -358,24 +368,70 @@ async function solveTarget(slug: string, targetRec: Record<string, unknown>): Pr
   // Only the EMPLOYERS of investor-role holders are expanded, never every company in
   // every history. That keeps the fetch count proportional to the number of investors
   // we already hold rather than to the size of the graph.
-  const investorEmployers = new Map<string, string>();
+  // Which companies to expand, and why.
+  //
+  // Expansion exists because searching deeper finds nothing when the bridging person is
+  // in no roster we fetch. Three rules, each bounded by something small, because the
+  // naive version — every company in every history — is unbounded and was already shown
+  // to cost 781 seconds and contribute nothing.
+  //
+  // Deliberately NOT a rule: "any shared past employer". If both sides worked somewhere,
+  // they already match there directly and no expansion is needed. Expanding it would only
+  // add third parties at that company, at the cost of a roster per past employer across
+  // our whole side.
+  const expansionTargets = new Map<string, { why: string; rule: string }>();
+  const addTarget = (name: string, why: string, rule: string): void => {
+    const url = urlByCompanyName.get(normalizeEntityName(name)) ?? null;
+    if (url === null || expansionTargets.has(url)) return;
+    expansionTargets.set(url, { why, rule });
+  };
+
   for (const p of [...ourNorm.people, target]) {
-    const isInvestor = p.affiliations.some(
+    const holdsRelationshipRole = p.affiliations.some(
       (a) => a.entityKind === 'company_cohort' && /investors and board/i.test(a.entityId),
     );
-    if (!isInvestor) continue;
-    // Their employer is a current company that is NOT one they merely invested in.
+
     for (const a of p.affiliations) {
-      if (a.entityKind !== 'company' || a.interval.end.kind !== 'current') continue;
-      if (isInvestorRole(a.roleRaw)) continue;
-      const url = urlByCompanyName.get(normalizeEntityName(a.entityNameRaw)) ?? null;
-      if (url !== null && !investorEmployers.has(url)) investorEmployers.set(url, `${p.name} @ ${a.entityNameRaw}`);
+      if (a.entityKind !== 'company') continue;
+
+      // RULE 1 — the employer of somebody holding an investment or board seat. Their
+      // colleagues at that fund sit on other portfolio boards, which is how Samaipata
+      // connected Enginy to Nory. Gated below on the employer actually being a fund.
+      if (holdsRelationshipRole && a.interval.end.kind === 'current' && !isInvestorRole(a.roleRaw)) {
+        addTarget(a.entityNameRaw, `${p.name} @ ${a.entityNameRaw}`, 'investor_fund');
+      }
+
+      // RULE 2 was "a company where one of OUR people holds a board or advisory seat",
+      // and it is DELIBERATELY ABSENT after being built and measured.
+      //
+      // The reasoning was that people at that company are reachable through the seat. The
+      // flaw is that it is bounded by nothing useful: Íñigo Laucirica alone sits on seven
+      // boards, and he is one of 95 people on our side. It queued eleven rosters — Dcycle
+      // 62, Imperia SCM 124, Konvo AI 20, Embat, PropHero, VIVLA and more — and pushed the
+      // run past ten minutes.
+      //
+      // Worse, it cannot pay off. Expanding a specific portfolio company only helps if
+      // that company touches the TARGET, and if it did, the two sides would already match
+      // there directly without any expansion. A fund is different, and that is why rule 1
+      // survives: a fund's partners sit on many boards, so the fund is a genuine hub with
+      // high fan-out toward unknown companies. A single portfolio company is a leaf.
+      //
+      // The general lesson for any future rule: expansion has to be target-directed or a
+      // hub, never "somewhere one of our people has a relationship".
+
+      // RULE 3 — a company in the TARGET's own past. Whoever worked alongside them at a
+      // previous small company knows them properly, which is the warmest kind of
+      // introduction there is, and those people are in no roster we fetch. Bounded by the
+      // length of one person's history.
+      if (p.id === target.id && a.interval.end.kind !== 'current') {
+        addTarget(a.entityNameRaw, `${target.name} previously at ${a.entityNameRaw}`, 'target_past_employer');
+      }
     }
   }
 
   // Colleagues already fetched in tier 2, if it ran, are reused rather than refetched.
   const expanded: Person[] = [...tier2Colleagues];
-  if (investorEmployers.size > 0) {
+  if (expansionTargets.size > 0) {
     // Gate the fetch on what the employer actually IS, not merely on employing
     // somebody with a board seat. The first version expanded all twelve candidates,
     // including Endeavor and YPO — a global nonprofit and a CEO membership network,
@@ -387,29 +443,52 @@ async function solveTarget(slug: string, targetRec: Record<string, unknown>): Pr
     // fund passes (Samaipata is 34) while a global network does not. And it must not
     // be a company already in the graph, which skips our own employer and the
     // target's.
-    const pages = await harvest.companyDetails([...investorEmployers.keys()]);
+    const pages = await harvest.companyDetails([...expansionTargets.keys()]);
     const already = new Set([ourEmployer!.url, employer.url].map((u) => u.toLowerCase()));
     const keep: string[] = [];
-    for (const [url, why] of investorEmployers) {
+    for (const [url, { why, rule }] of expansionTargets) {
       if (already.has(url.toLowerCase())) { lap(`     skip (already fetched) ${why}`); continue; }
       const page = pages.map(toCompanyDetails).find((d) => d !== null && d.slug !== null
         && url.toLowerCase().includes(d.slug)) ?? null;
-      const size = page?.headcount ?? null;
+      // Fall back to the company map, which already holds every page resolved earlier in
+      // the run. Accenture was in there at 695,247 while the slug match above returned
+      // null for it — and a null size then sailed through the gate below.
+      const mapped = [...companyMap.values()].find(
+        (e) => normalizeEntityName(e.name) === normalizeEntityName(why.split(' at ').pop() ?? ''),
+      );
+      const size = page?.headcount ?? mapped?.headcountCurrent ?? null;
 
-      // The employer must actually INVEST. Size alone kept Amphora (software), Mad Egg
-      // (a restaurant group), La Salle Finance Society (a student society) and Clarbi
+      // The fund rule alone needs an industry check. Size kept Amphora (software), Mad
+      // Egg (a restaurant group), La Salle Finance Society (a student society) and Clarbi
       // (consulting) — all small, none a fund whose partners share portfolio boards.
-      // Samaipata reports "Venture Capital and Private Equity"; they do not.
-      if (!isInvestorFirm(page)) {
+      // The other two rules are already bounded by something small and do not need it: a
+      // board seat is a stated relationship, and the target's own past employer is one
+      // entry in one history.
+      if (rule === 'investor_fund' && !isInvestorFirm(page)) {
         lap(`     skip (${page?.industries[0] ?? 'unknown industry'}) ${why}`);
         continue;
       }
-      if (size !== null && size > app.pruning.smallCompanyMax) {
+      // Every rule needs the size gate, and it FAILS CLOSED.
+      //
+      // It used to read `size !== null && size > max`, so an unknown size passed. That let
+      // Accenture through at 695,247 people: its 750 profiles then consumed the whole
+      // shared maxItems budget and starved Samaipata's 34, which was the roster holding
+      // the answer. The run took 553 seconds and the result regressed from 0.76 to
+      // nothing.
+      //
+      // Unknown size is now a refusal. A roster costs about a profile per second, so
+      // fetching one blind is a bet with no ceiling, and the failure mode is not just cost
+      // — it is crowding out the roster that mattered.
+      if (size === null) {
+        lap(`     skip (size unknown, refusing to fetch blind) ${why}`);
+        continue;
+      }
+      if (size > app.pruning.smallCompanyMax) {
         lap(`     skip (${size} people, too large to fetch) ${why}`);
         continue;
       }
       keep.push(url);
-      lap(`     expand ${why} — ${page?.industries[0] ?? '?'}${size === null ? '' : `, ${size} people`}`);
+      lap(`     expand [${rule}] ${why}${size === null ? '' : ` (${size} people)`}`);
     }
 
     if (keep.length > 0) {
@@ -419,6 +498,8 @@ async function solveTarget(slug: string, targetRec: Record<string, unknown>): Pr
       // A per-company budget, not a shared one. The previous run reported exactly 250
       // people against maxItems 250 — sitting on the cap, which means a large roster in
       // the batch could have starved the small one that actually held the answer.
+      // Every roster now has a known size, so the budget is the actual total rather than a
+      // per-company guess — no company can starve another.
       const budget = app.pruning.smallCompanyMax * keep.length;
       const rosters = await harvest.companyEmployees(keep, budget).catch(() => []);
       const norm = await normalizeHarvestProfiles(rosters, { side: 'external', aliases, llm, fetchedAt });
