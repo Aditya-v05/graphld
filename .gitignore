@@ -9,6 +9,13 @@ fixtures/
 cache/
 !fixtures/redacted/
 
+# Bulk person exports. devin-factory-users-merged.csv sat here untracked and
+# un-ignored with 4,427 real names, work email addresses and LinkedIn urls in it —
+# one `git add -A` from being permanent. graphld deliberately never reads email
+# addresses (the no-email HarvestAPI tier was chosen partly for that), so a file
+# full of them has no business in the repo either.
+*.csv
+
 # local store
 *.db
 *.db-journal
