@@ -134,6 +134,13 @@ export interface Entity {
   linkedinUrl?: string | null;
   /** Companies only; today's headcount, aged backwards when scoring old spans. */
   headcountCurrent: number | null;
+  /**
+   * LinkedIn's industry labels, lowercased, when the company page supplied them.
+   *
+   * Kept because it is the only thing that can tell a fund from a consultancy, and "Partner"
+   * is the standard title at both. Fetched all along and previously discarded.
+   */
+  industries?: string[];
   /** A unit, cohort, or programme belongs to its company or school. */
   parentEntityId: string | null;
   aliases: string[];

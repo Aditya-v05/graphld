@@ -575,6 +575,7 @@ export function companyEntities(raws: unknown[], aliases: AliasMap): Map<string,
         // addressable for expansion exactly like one resolved from a position.
         linkedinUrl: d.slug === null ? null : `https://www.linkedin.com/company/${d.slug}/`,
         headcountCurrent: d.headcount,
+        industries: d.industries,
         parentEntityId: null,
         aliases: [],
         functionShares: shares,

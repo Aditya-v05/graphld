@@ -65,7 +65,7 @@ const RawConfigSchema = z.object({
     .strict(),
   entity: z
     .object({
-      size: BucketsSchema.extend({ unknown: z.number().positive() }).strict(),
+      size: BucketsSchema.extend({ unknown: z.number().positive(), cohort_share: z.number().positive().max(1) }).strict(),
       duration: BucketsSchema.strict(),
       function: z
         .object({
@@ -191,7 +191,7 @@ export interface ScoringConfig {
   selfDatedKinds: readonly EntityKind[];
   base: BaseRates;
   entity: {
-    size: BucketedFactor & { unknown: number };
+    size: BucketedFactor & { unknown: number; cohortShare: number };
     duration: BucketedFactor;
     function: { same: number; adjacent: number; distant: number; unknown: number };
     functionShare: FunctionShares;
@@ -255,7 +255,7 @@ export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
     selfDatedKinds: raw.self_dated_kinds,
     base: raw.base,
     entity: {
-      size: { ...raw.entity.size },
+      size: { ...raw.entity.size, cohortShare: raw.entity.size.cohort_share },
       duration: { ...raw.entity.duration },
       function: raw.entity.function,
       functionShare: raw.entity.function_share,

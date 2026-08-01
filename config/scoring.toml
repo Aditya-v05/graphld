@@ -113,6 +113,18 @@ buckets = [
 above   = 0.10
 unknown = 0.55
 
+# An internship or class cohort as a share of the employer's headcount.
+#
+# `matchUnit` assigns a flat 40 for an internship regardless of employer, which is about
+# right for a startup and badly wrong for Microsoft — it runs thousands of interns a year.
+# A pair who were Microsoft interns 39 months apart scored 0.85 off "~40 people", top of a
+# live run.
+#
+# 2% of headcount: Microsoft at ~220,000 gives ~4,400, the right order for a big-tech intern
+# class. Only ever scales UP, so the flat hint stays the floor and no existing edge can get
+# stronger. Board cohorts are excluded — a board does not grow with the company.
+cohort_share = 0.02
+
 [entity.duration]
 # Whole months of overlap.
 buckets = [

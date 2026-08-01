@@ -24,13 +24,14 @@ import {
 } from '../src/normalize/company.js';
 import { estimateSizes } from '../src/normalize/unitsize.js';
 import { estimateHeadcounts } from '../src/normalize/llm-size.js';
+import { demoteFalseInvestorCohorts, scaleCohortSizes } from '../src/normalize/cohorts.js';
 import { findBestPaths } from '../src/path/search.js';
 import { fetchBudget, gateExpansion, investorFundCandidates } from './../src/pipeline/expand.js';
 import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
 import { loadEntities, loadPeople } from '../src/store/people.js';
 import { openDb } from '../src/store/db.js';
-import { loadAliases, normalizeEntityName } from '../src/entities.js';
+import { loadAliases, normalizeEntityName, parentOf } from '../src/entities.js';
 import { loadAppConfig, requireEnv } from '../src/config.js';
 import { loadScoringConfig } from '../src/score/config.js';
 import { readTargets, sampleAcrossCompanies, type TargetRow } from '../src/pipeline/targets-csv.js';
@@ -176,45 +177,6 @@ if (sharedUrls.length > 0) {
   lap(`  sized ${fromPages.size} entity id(s) from ${pages.length} page(s)`);
 }
 
-// ---- last resort for size: ask the model ----
-//
-// Only for companies that appear on BOTH sides and still have no headcount, so the list is
-// short and every entry actually affects a score. On this run that was JPMorgan Chase under
-// three spellings, plus Harvard — household names with many name variants, which is exactly
-// where a page match fails and where recall is reliable.
-//
-// `estimateHeadcounts` applies an asymmetric gate: an answer is accepted only if it makes the
-// company LARGER than the unknown-size prior already assumes. A hallucination can therefore
-// only lower a score, never raise one — it can cost a missed path but cannot manufacture a
-// warm intro.
-{
-  const targetIds = new Set(targetNorm.people.flatMap((p) => p.affiliations.map((a) => a.entityId)));
-  const needSize = new Map<string, string>();  // entity id -> name to ask about
-  for (const p of internalRaw) {
-    for (const a of p.affiliations) {
-      if (a.entityKind !== 'company' || !targetIds.has(a.entityId)) continue;
-      if ((entityMap.get(a.entityId)?.headcountCurrent ?? null) !== null) continue;
-      needSize.set(a.entityId, a.entityNameRaw);
-    }
-  }
-  if (needSize.size > 0) {
-    lap(`asking the model for ${needSize.size} headcount(s) no page could supply`);
-    const est = await estimateHeadcounts(llm, [...needSize.values()]);
-    let applied = 0;
-    for (const [id, name] of needSize) {
-      const e = est.get(name.trim());
-      if (e === undefined) continue;
-      const existing = entityMap.get(id);
-      entityMap.set(id, existing === undefined
-        ? { id, kind: 'company', name, domain: null, headcountCurrent: e.headcount, parentEntityId: null, aliases: [] }
-        : { ...existing, headcountCurrent: e.headcount });
-      applied += 1;
-      lap(`    ${name} → ~${e.headcount.toLocaleString('en-US')} (confidence ${e.confidence})`);
-    }
-    lap(`  applied ${applied}, declined or rejected by the gate ${needSize.size - applied}`);
-  }
-}
-
 // ---- optionally, the funds our investors and advisors work at ----
 let fundPeople: Person[] = [];
 if (expandFunds) {
@@ -241,16 +203,83 @@ if (expandFunds) {
   }
 }
 
+// ---- corrections that need the employer, not just the title ----
+//
+// `matchUnit` sees a job title alone. Two of its cohorts are wrong in ways only the company
+// can settle, and both produced the top result of a live run: a bare-"Partner" cohort at
+// Oliver Wyman (a 7,000-person consultancy, 0.85, ranked first) and a flat 40-person
+// "Microsoft Internship" shared by two people who interned 39 months apart (0.85).
+// ---- last resort for size: ask the model ----
+//
+// Runs AFTER fund expansion, because the fund people bring their own employers with them and
+// those employers need sizing too.
+//
+// Two jobs. The first is the obvious one: a company appearing on both sides with no headcount
+// falls back to a prior, and a prior is a guess. The second is subtler and was found the hard
+// way — an employer hosting a bare-"Partner" investor cohort needs a size so that
+// `demoteFalseInvestorCohorts` can tell a fund from a consultancy. Oliver Wyman sat between
+// two fund people rather than between our side and a target, so its page was never fetched,
+// the demotion could not fire, and two of its partners held the top score at 0.85.
+//
+// `estimateHeadcounts` accepts an answer only if it makes a company LARGER than the unknown
+// prior assumes, which is exactly the direction that triggers a demotion. A hallucination here
+// can only remove a fabricated cohort or lower a score, never invent one.
+{
+  const targetIds = new Set(targetNorm.people.flatMap((p) => p.affiliations.map((a) => a.entityId)));
+  const needSize = new Map<string, string>();  // entity id -> name to ask about
+
+  for (const p of internalRaw) {
+    for (const a of p.affiliations) {
+      if (a.entityKind !== 'company' || !targetIds.has(a.entityId)) continue;
+      if ((entityMap.get(a.entityId)?.headcountCurrent ?? null) !== null) continue;
+      needSize.set(a.entityId, a.entityNameRaw);
+    }
+  }
+
+  // Employers hosting an "Investors and Board" cohort, from every side — that is where the
+  // fund-or-consultancy question gets decided.
+  for (const p of [...internalRaw, ...targetNorm.people, ...fundPeople]) {
+    for (const a of p.affiliations) {
+      if (a.entityKind !== 'company_cohort' || !/investors and board/i.test(a.entityId)) continue;
+      const parentId = parentOf(a.entityId);
+      if (parentId === null) continue;
+      const e = entityMap.get(parentId);
+      if ((e?.headcountCurrent ?? null) !== null || (e?.industries ?? undefined) !== undefined) continue;
+      // The cohort's own name carries the company: "Oliver Wyman Investors and Board".
+      needSize.set(parentId, a.entityNameRaw.replace(/\s*Investors and Board\s*$/i, '').trim());
+    }
+  }
+
+  if (needSize.size > 0) {
+    lap(`asking the model for ${needSize.size} headcount(s) no page could supply`);
+    const est = await estimateHeadcounts(llm, [...needSize.values()]);
+    let applied = 0;
+    for (const [id, name] of needSize) {
+      const e = est.get(name.trim());
+      if (e === undefined) continue;
+      const existing = entityMap.get(id);
+      entityMap.set(id, existing === undefined
+        ? { id, kind: 'company', name, domain: null, headcountCurrent: e.headcount, parentEntityId: null, aliases: [] }
+        : { ...existing, headcountCurrent: e.headcount });
+      applied += 1;
+    }
+    lap(`  applied ${applied}, declined or rejected by the gate ${needSize.size - applied}`);
+  }
+}
+
+const correct = (people: Person[]): Person[] =>
+  scaleCohortSizes(demoteFalseInvestorCohorts(people, entityMap), entityMap, cfg.entity.size.cohortShare);
+
 // ---- score ----
 const internal = estimateSizes(
-  canonicalizeCompanyIds(internalRaw, canonicalIds), entityMap, now, cfg.entity.functionShare,
+  correct(canonicalizeCompanyIds(internalRaw, canonicalIds)), entityMap, now, cfg.entity.functionShare,
 );
 const targets = estimateSizes(
-  canonicalizeCompanyIds(targetNorm.people, canonicalIds), entityMap, now, cfg.entity.functionShare,
+  correct(canonicalizeCompanyIds(targetNorm.people, canonicalIds)), entityMap, now, cfg.entity.functionShare,
 );
 
 const fundIntermediates = fundPeople.length === 0 ? [] : estimateSizes(
-  canonicalizeCompanyIds(fundPeople, canonicalIds), entityMap, now, cfg.entity.functionShare,
+  correct(canonicalizeCompanyIds(fundPeople, canonicalIds)), entityMap, now, cfg.entity.functionShare,
 );
 if (fundIntermediates.length > 0) lap(`scoring with ${fundIntermediates.length} fund intermediate(s)`);
 

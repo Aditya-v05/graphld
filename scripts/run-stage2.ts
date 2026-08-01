@@ -37,6 +37,7 @@ import {
   companyUrlEntities, withCompanyUrls,
 } from '../src/normalize/company.js';
 import { estimateSizes } from '../src/normalize/unitsize.js';
+import { demoteFalseInvestorCohorts, scaleCohortSizes } from '../src/normalize/cohorts.js';
 import { findBestPaths } from '../src/path/search.js';
 import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
@@ -200,13 +201,16 @@ if (sharedUrls.length > 0) {
 }
 
 // ---- 4. score two hops, per target against ITS OWN team slice ----
-const internal = estimateSizes(canonicalizeCompanyIds(internalRaw, canonicalIds), entityMap, now, cfg.entity.functionShare);
+const correct = (people: Person[]): Person[] =>
+  scaleCohortSizes(demoteFalseInvestorCohorts(people, entityMap), entityMap, cfg.entity.size.cohortShare);
+
+const internal = estimateSizes(correct(canonicalizeCompanyIds(internalRaw, canonicalIds)), entityMap, now, cfg.entity.functionShare);
 const bridgesBySlug = new Map<string, Person>();
-for (const p of estimateSizes(canonicalizeCompanyIds(bridgeNorm.people, canonicalIds), entityMap, now, cfg.entity.functionShare)) {
+for (const p of estimateSizes(correct(canonicalizeCompanyIds(bridgeNorm.people, canonicalIds)), entityMap, now, cfg.entity.functionShare)) {
   if (p.linkedinSlug !== null) bridgesBySlug.set(p.linkedinSlug, p);
 }
 const targetsBySlug = new Map<string, Person>();
-for (const p of estimateSizes(canonicalizeCompanyIds(targetNorm.people, canonicalIds), entityMap, now, cfg.entity.functionShare)) {
+for (const p of estimateSizes(correct(canonicalizeCompanyIds(targetNorm.people, canonicalIds)), entityMap, now, cfg.entity.functionShare)) {
   if (p.linkedinSlug !== null) targetsBySlug.set(p.linkedinSlug, p);
 }
 
