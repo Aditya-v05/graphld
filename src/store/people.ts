@@ -29,17 +29,41 @@ interface EntityRow {
  * An empty batch is a no-op, and the whole batch commits as one transaction
  * so a large save either fully lands or fully doesn't.
  */
+/**
+ * Upsert people, NEVER downgrading `internal` to `external`.
+ *
+ * `side` is not symmetric. Internal is a deliberate assertion — we indexed that
+ * company and those are our colleagues, the only people who can be champions.
+ * External is incidental: it means a person turned up while looking somebody else up.
+ *
+ * Letting a lookup overwrite the side destroyed the index in place. Íñigo Laucirica is
+ * in Enginy's roster as a seed investor AND in Nory's roster, so saving Nory's roster
+ * as external converted him. He is also the single best route to Nory's founder, so a
+ * SECOND lookup of the same pair collapsed from 0.85 to 0.34 with the top path simply
+ * gone — a silent, cumulative degradation that got worse with every lookup and looked
+ * exactly like a scoring problem.
+ *
+ * The document is still replaced, so freshly fetched history is kept. Only the side is
+ * pinned, and only in the one direction.
+ */
 export function savePeople(db: Db, people: Person[]): void {
   if (people.length === 0) return;
   const stmt = db.prepare(
     `INSERT INTO people (id, side, fetched_at, doc) VALUES (?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
-       side = excluded.side,
+       side = CASE WHEN people.side = 'internal' THEN 'internal' ELSE excluded.side END,
        fetched_at = excluded.fetched_at,
        doc = excluded.doc`,
   );
   const insertAll = db.transaction((rows: Person[]) => {
-    for (const p of rows) stmt.run(p.id, p.side, p.fetchedAt, JSON.stringify(p));
+    // The stored document carries `side` too, and `loadPeople` reads the row's column
+    // to build its filter but returns the document — so a document saying "external"
+    // under an internal row would reach scoring as an external person.
+    for (const p of rows) {
+      const pinned = db.prepare('SELECT side FROM people WHERE id = ?').get(p.id) as { side: string } | undefined;
+      const side = pinned?.side === 'internal' ? 'internal' : p.side;
+      stmt.run(p.id, side, p.fetchedAt, JSON.stringify(side === p.side ? p : { ...p, side }));
+    }
   });
   insertAll(people);
 }
@@ -80,6 +104,18 @@ export function saveEntities(db: Db, entities: Entity[]): void {
 }
 
 /** A single entity by id, or `null` if no row matches. */
+/**
+ * Every stored entity.
+ *
+ * A lookup needs these for our OWN side, which is loaded from the store and therefore
+ * carries no raw data: the persisted `linkedinUrl` is the only way to address one of
+ * our people's employers for expansion.
+ */
+export function loadEntities(db: Db): Entity[] {
+  const rows = db.prepare('SELECT doc FROM entities').all() as { doc: string }[];
+  return rows.map((r) => JSON.parse(r.doc) as Entity);
+}
+
 export function loadEntity(db: Db, id: string): Entity | null {
   const row = db.prepare('SELECT doc FROM entities WHERE id = ?').get(id) as
     | EntityRow

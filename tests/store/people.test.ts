@@ -114,6 +114,34 @@ describe('savePeople and loadPeople', () => {
     expect(back.affiliations[1]!.interval.end).toEqual({ kind: 'unknown' });
   });
 
+  it('never downgrades an indexed internal person to external', () => {
+    // A person on both sides destroyed the index in place. Íñigo Laucirica is in
+    // Enginy's roster as a seed investor and in Nory's roster too, so saving Nory's
+    // roster as external converted him — and he is the single best route to Nory's
+    // founder. A second lookup of the same pair collapsed from 0.85 to 0.34 with the
+    // top path gone, which looked exactly like a scoring bug.
+    savePeople(db, [{ ...person('p1'), side: 'internal' }]);
+    savePeople(db, [{ ...person('p1'), side: 'external', name: 'Fresher History' }]);
+
+    expect(loadPeople(db, 'internal')).toHaveLength(1);
+    expect(loadPeople(db, 'external')).toHaveLength(0);
+    // The stored DOCUMENT must agree with the row, because `loadPeople` filters on the
+    // column and returns the document — a document saying "external" under an internal
+    // row would reach scoring as an external person.
+    expect(loadPerson(db, 'p1')!.side).toBe('internal');
+    // The newer document still wins: only the side is pinned.
+    expect(loadPerson(db, 'p1')!.name).toBe('Fresher History');
+  });
+
+  it('still promotes an external person to internal when they are indexed', () => {
+    // Only the one direction is pinned. Indexing our own company is a deliberate
+    // assertion and must be able to claim somebody a lookup saw first.
+    savePeople(db, [{ ...person('p1'), side: 'external' }]);
+    savePeople(db, [{ ...person('p1'), side: 'internal' }]);
+    expect(loadPeople(db, 'internal')).toHaveLength(1);
+    expect(loadPerson(db, 'p1')!.side).toBe('internal');
+  });
+
   it('upserts rather than duplicating on the same id', () => {
     savePeople(db, [person('p1')]);
     savePeople(db, [{ ...person('p1'), name: 'Renamed' }]);

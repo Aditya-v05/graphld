@@ -44,6 +44,9 @@ const USAGE = `graphld
   graphld eval
   graphld help
 
+--db <path> selects the index file (default data/graphld.db). Our own side is stored
+unscoped, so one company per file.
+
 Both commands derive the company (name, domain, LinkedIn url) from the given
 profile via a HarvestAPI scrape + Apollo company search. --domain and
 --company-url are overrides: supply either to skip resolution for that field
@@ -148,7 +151,10 @@ async function main(): Promise<void> {
     apollo,
     harvest,
     llm,
-    db: openDb('data/graphld.db'),
+    // `loadPeople(db, 'internal')` is unscoped, so indexing a second company into one
+    // file makes both companies "our side". --db keeps a separate index per company,
+    // and is how a lookup can be verified against a company other than the indexed one.
+    db: openDb(arg('db') ?? 'data/graphld.db'),
     aliases: loadMergedAliases(),
     now: yearMonthNow(),
     fetchedAt: isoNow(),
@@ -257,6 +263,19 @@ async function main(): Promise<void> {
       }
       if (r.result.totalConsidered === 0) {
         console.log('  no shared history was found between the indexed side and this target at all.');
+      }
+    }
+    // What expansion did, and what it refused. Reported because a refusal is a
+    // decision the operator may disagree with — "size unknown" in particular means a
+    // company page would not resolve, not that the company is large.
+    if (r.expansion.fetched.length > 0 || r.expansion.skipped.length > 0) {
+      console.log(
+        `\n(graph expansion: fetched ${r.expansion.fetched.length} extra roster(s), ` +
+          `+${r.expansion.added} people; answer from ${r.search === 'multi_hop' ? 'multi-hop search' : 'the direct two-hop build'}.)`,
+      );
+      for (const c of r.expansion.fetched) console.log(`  expanded [${c.rule}] ${c.why}`);
+      for (const d of r.expansion.skipped.slice(0, 8)) {
+        console.log(`  skipped (${d.reason}) ${d.candidate.why}`);
       }
     }
     if (r.enrichment === 'whole_roster') {

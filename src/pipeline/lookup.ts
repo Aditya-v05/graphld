@@ -5,15 +5,21 @@ import { DEFAULT_MAX_ROSTER_PAGES, mergeRosterPages, peopleSearchBody } from '..
 import { normalizeApolloPeople } from '../normalize/apollo.js';
 import {
   applyApolloCounts, canonicalizeCompanyIds, companyCanonicalIds, companyEntities,
+  companyUrlEntities, withCompanyUrls,
 } from '../normalize/company.js';
 import { normalizeHarvestProfiles } from '../normalize/harvest.js';
 import { mergePeople } from '../normalize/merge.js';
 import { estimateSizes } from '../normalize/unitsize.js';
 import { pruneRoster } from './prune.js';
 import { buildPaths } from '../path/build.js';
+import { findBestPaths } from '../path/search.js';
+import {
+  expansionCandidates, fetchBudget, gateExpansion,
+  type ExpansionCandidate, type GateDecision,
+} from './expand.js';
 import { rankPaths, type RankedResult } from '../path/rank.js';
 import { renderResult, type NameLookup } from '../path/render.js';
-import { loadPeople, saveEntities, savePeople } from '../store/people.js';
+import { loadEntities, loadPeople, saveEntities, savePeople } from '../store/people.js';
 import { logPrediction, predictionRowsFor } from '../store/predictions.js';
 import { canonicalSlug } from '../identity.js';
 import { assertNotEmpty, AuthExpiredError } from '../providers/errors.js';
@@ -40,6 +46,21 @@ export interface LookupResult {
   rosterTruncated: boolean;
   /** Which enrichment path ran. See `chooseEnrichment`. */
   enrichment: EnrichmentStrategy;
+  /** What graph expansion did, and what it refused. See `src/pipeline/expand.ts`. */
+  expansion: {
+    /** Companies whose rosters were fetched. */
+    fetched: ExpansionCandidate[];
+    /** Candidates rejected before costing a fetch, each with its reason. */
+    skipped: GateDecision[];
+    /** People added to the graph by expansion. */
+    added: number;
+  };
+  /**
+   * Whether the answer came from the direct two-hop build or from multi-hop search
+   * over the expanded graph. Reported because the two cost wildly different amounts
+   * and a caller comparing runs needs to know which one produced the number.
+   */
+  search: 'two_hop' | 'multi_hop';
 }
 
 export type EnrichmentStrategy = 'whole_roster' | 'shortlist';
@@ -209,7 +230,18 @@ export async function lookup(
     fetchedAt: deps.fetchedAt,
   });
 
-  const entityMap = new Map<string, Entity>(rosterNorm.entities.map((e) => [e.id, e]));
+  // Seeded from the STORE first, then overlaid by this run's data.
+  //
+  // Our own side is loaded from SQLite and carries no raw company urls, so the
+  // persisted `linkedinUrl` written at index time is the only way expansion can
+  // address one of our people's employers. Precedence runs store < roster < page,
+  // because a company page is the authority on headcount and function shares.
+  const entityMap = new Map<string, Entity>();
+  for (const e of loadEntities(deps.db)) entityMap.set(e.id, e);
+  for (const e of rosterNorm.entities) {
+    const existing = entityMap.get(e.id);
+    entityMap.set(e.id, existing === undefined ? e : { ...existing, ...e, linkedinUrl: e.linkedinUrl ?? existing.linkedinUrl ?? null });
+  }
 
   /**
    * Every company page appearing in the target-side raw data, keyed by url.
@@ -288,12 +320,26 @@ export async function lookup(
                 ...existing,
                 headcountCurrent: e.headcountCurrent ?? existing.headcountCurrent,
                 functionShares: e.functionShares ?? existing.functionShares ?? null,
+                linkedinUrl: e.linkedinUrl ?? existing.linkedinUrl ?? null,
               },
         );
       }
     } catch {
       // A page that will not resolve leaves size unknown, which scoring already
       // treats as uncertainty. It must not fail the lookup.
+    }
+  }
+
+  // Target-side company urls, from the same raw positions the page urls came from.
+  // These are what make the target's own past employers addressable for expansion.
+  for (const [id, e] of withCompanyUrls(
+    new Map<string, Entity>(),
+    companyUrlEntities([...targetProfileRaw, ...deepRaw], aliases),
+  )) {
+    const existing = entityMap.get(id);
+    if (existing === undefined) entityMap.set(id, e);
+    else if ((existing.linkedinUrl ?? null) === null) {
+      entityMap.set(id, { ...existing, linkedinUrl: e.linkedinUrl ?? null });
     }
   }
 
@@ -367,16 +413,98 @@ export async function lookup(
     if (p.possibleDuplicate) suppress.set(p.id, p.possibleDuplicate);
   }
 
-  const result = rankPaths(paths, {
+  let result = rankPaths(paths, {
     floor: deps.app.displayFloor,
     ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
     suppress,
     maxPerChampion: deps.cfg.maxPathsPerChampion,
   });
 
+  // ---- Graph expansion and multi-hop search ----
+  //
+  // `buildPaths` above enumerates one- and two-hop routes, with the second hop
+  // restricted to co-membership at the target's own company. That restriction makes a
+  // real class of introduction unfindable: the bridging person is often at neither
+  // company. So the graph is widened by a few bounded rules and then searched properly.
+  //
+  // This runs only when it can pay for itself. Everything the gate refuses costs
+  // nothing, and the direct answer is kept unless the deep one is genuinely warmer —
+  // so expansion can improve a lookup but never degrade it.
+  const candidates = expansionCandidates({ internal, target, entities: entityMap });
+  let gate: { keep: ExpansionCandidate[]; skipped: GateDecision[] } = { keep: [], skipped: [] };
+  let expandedPeople: Person[] = [];
+
+  if (candidates.length > 0) {
+    try {
+      const pages = await deps.harvest.companyDetails(candidates.map((c) => c.url).sort());
+      gate = gateExpansion({
+        candidates,
+        pages,
+        entities: entityMap,
+        already: [
+          ...(opts.targetCompanyUrl === undefined || opts.targetCompanyUrl === null ? [] : [opts.targetCompanyUrl]),
+        ],
+        smallCompanyMax: deps.app.pruning.smallCompanyMax,
+      });
+
+      if (gate.keep.length > 0) {
+        // ONE actor run for every roster. Twelve separate runs took 781 seconds: an
+        // actor run pays a fixed startup cost regardless of payload and Apify queues
+        // concurrent runs, so batching is the lever here, not concurrency.
+        const rosters = await deps.harvest.companyEmployees(
+          gate.keep.map((c) => c.url),
+          fetchBudget(gate.keep, deps.app.pruning.smallCompanyMax),
+        );
+        const norm = await normalizeHarvestProfiles(rosters, {
+          side: 'external', aliases, llm: deps.llm, fetchedAt: deps.fetchedAt,
+        });
+        expandedPeople = estimateSizes(
+          canonicalizeCompanyIds(
+            norm.people.filter((p) => p.linkedinSlug !== targetSlug && p.id !== target.id),
+            canonicalIds,
+          ),
+          entityMap, deps.now, deps.functionShares,
+        );
+      }
+    } catch {
+      // Expansion is an enhancement over an answer that already exists. A provider
+      // failure here must leave the direct result standing, not fail the lookup.
+    }
+  }
+
+  let searchKind: 'two_hop' | 'multi_hop' = 'two_hop';
+  if (expandedPeople.length > 0) {
+    const deep = findBestPaths({
+      internal,
+      // Everyone who can act as a middle: the target's colleagues from this lookup and
+      // whoever expansion brought in.
+      intermediates: [...externals.filter((p) => p.id !== target.id), ...expandedPeople],
+      target,
+      cfg: deps.cfg,
+      now: deps.now,
+      maxHops: deps.app.search.maxHops,
+    });
+    if (deep.length > 0) {
+      const deepRanked = rankPaths(deep, {
+        floor: deps.app.displayFloor,
+        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+        suppress,
+        maxPerChampion: deps.cfg.maxPathsPerChampion,
+      });
+      // Keep whichever search produced the warmer answer. Deep search subsumes the
+      // direct build on the same graph, but it runs over a WIDER one, and a wider graph
+      // can only add routes — so a lower top score here would signal a real regression
+      // rather than a trade-off worth taking.
+      if ((deepRanked.shown[0]?.score ?? 0) > (result.shown[0]?.score ?? 0)) {
+        result = deepRanked;
+        searchKind = 'multi_hop';
+      }
+    }
+  }
+
   // Persist what was fetched, so a repeat lookup for this target is cheap.
-  saveEntities(deps.db, rosterNorm.entities);
-  savePeople(deps.db, externals);
+  saveEntities(deps.db, [...entityMap.values()]);
+  savePeople(deps.db, [...externals, ...expandedPeople]);
 
   // Log one row per shown path. Not a feedback system yet — just the
   // snapshot that makes one possible later (see src/store/predictions.ts).
@@ -390,7 +518,7 @@ export async function lookup(
   }
 
   const names: NameLookup = new Map<string, string>();
-  for (const p of [...internal, ...externals]) names.set(p.id, p.name);
+  for (const p of [...internal, ...externals, ...expandedPeople]) names.set(p.id, p.name);
 
   return {
     result,
@@ -400,5 +528,7 @@ export async function lookup(
     skipped,
     rosterTruncated: rosterPages.truncated,
     enrichment,
+    expansion: { fetched: gate.keep, skipped: gate.skipped, added: expandedPeople.length },
+    search: searchKind,
   };
 }

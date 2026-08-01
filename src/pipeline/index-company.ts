@@ -5,7 +5,9 @@ import { DEFAULT_MAX_ROSTER_PAGES, mergeRosterPages, peopleSearchBody } from '..
 import type { HarvestClient } from '../providers/harvest.js';
 import type { LlmClient } from '../providers/llm.js';
 import { normalizeApolloPeople } from '../normalize/apollo.js';
-import { applyApolloCounts, companyEntities } from '../normalize/company.js';
+import {
+  applyApolloCounts, companyEntities, companyUrlEntities, withCompanyUrls,
+} from '../normalize/company.js';
 import { defaultHarvestAccessors, normalizeHarvestProfiles } from '../normalize/harvest.js';
 import { mergePeople } from '../normalize/merge.js';
 import { estimateSizes } from '../normalize/unitsize.js';
@@ -232,7 +234,20 @@ export async function indexCompany(
   }
   const withSizes: Person[] = estimateSizes(merged, entityMap, deps.now, deps.functionShares);
 
-  saveEntities(deps.db, apolloNorm.entities);
+  // Company page urls from our people's raw positions, persisted for expansion.
+  //
+  // This is the only moment they exist. A lookup loads our side from SQLite with the
+  // raw profiles long gone, so an url not saved here is unrecoverable — which is why
+  // the employer of one of our own investors used to be a bare name that no expansion
+  // rule could act on.
+  const withUrls = withCompanyUrls(
+    entityMap,
+    companyUrlEntities([...harvestEmployees, ...profilesRaw], aliases),
+  );
+
+  // The whole map, not just Apollo's entities. The page-derived headcount and function
+  // shares were computed above, used for sizing, and then dropped on the floor.
+  saveEntities(deps.db, [...withUrls.values()]);
   savePeople(deps.db, withSizes);
 
   return { indexed: withSizes.length, coverage, unresolvedEntities: drainUnresolved() };

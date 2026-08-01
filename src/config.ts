@@ -23,6 +23,9 @@ const AppConfigSchema = z.object({
   apollo: z.object({
     max_roster_pages: z.number().int().positive(),
   }),
+  search: z.object({
+    max_hops: z.number().int().positive(),
+  }),
 });
 
 export interface AppConfig {
@@ -33,6 +36,7 @@ export interface AppConfig {
   pruning: { seniorityFloor: string; maxEnrich: number; smallCompanyMax: number };
   pacing: { minDelayMs: number; jitterMs: number };
   apollo: { maxRosterPages: number };
+  search: { maxHops: number };
 }
 
 export function loadAppConfig(path = 'config/app.toml'): AppConfig {
@@ -57,6 +61,9 @@ export function loadAppConfig(path = 'config/app.toml'): AppConfig {
     },
     apollo: {
       maxRosterPages: raw.apollo.max_roster_pages,
+    },
+    search: {
+      maxHops: raw.search.max_hops,
     },
   };
 }

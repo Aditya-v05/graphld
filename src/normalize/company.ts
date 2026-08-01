@@ -449,6 +449,79 @@ export function canonicalizeCompanyIds(people: Person[], canonical: Map<string, 
   }));
 }
 
+/**
+ * Company page urls harvested from raw POSITIONS, as stub entities.
+ *
+ * These carry no size and no function shares — only the url an affiliation's company
+ * can be fetched at. They exist because graph expansion has to address a company
+ * whose roster we do not hold, and the only place that url ever appears is inside the
+ * position that named the company.
+ *
+ * Index time is the one moment it is available for OUR side. Our people are loaded
+ * from SQLite at lookup time with their raw profiles long gone, so an url not
+ * persisted here is an url that cannot be recovered — which is why the employer of
+ * one of our investors was previously just a string.
+ *
+ * Ids are resolved exactly as the affiliation's own id is, from the company name, so
+ * a stub lands on the same id the position did and a lookup by `entityId` hits.
+ */
+export function companyUrlEntities(raws: unknown[], aliases: AliasMap): Map<string, Entity> {
+  const out = new Map<string, Entity>();
+
+  const visit = (pos: Record<string, unknown>): void => {
+    const url = asString(pos['companyLinkedinUrl']);
+    const name = asString(
+      pos['companyName'] ?? pos['company'] ?? pos['organizationName'] ?? pos['companyTitle'],
+    );
+    if (url === null || name === null) return;
+    const id = resolveEntityId('company', { name }, aliases);
+    // First url wins. A company appears in many histories and they agree; taking the
+    // last would make the result depend on profile ordering.
+    if (out.has(id)) return;
+    out.set(id, {
+      id,
+      kind: 'company',
+      name,
+      domain: null,
+      linkedinUrl: url,
+      headcountCurrent: null,
+      parentEntityId: null,
+      aliases: [],
+    });
+  };
+
+  for (const raw of raws) {
+    const o = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    for (const key of ['experience', 'currentPosition', 'positions'] as const) {
+      const list = Array.isArray(o[key]) ? (o[key] as unknown[]) : [];
+      for (const e of list) {
+        if (e !== null && typeof e === 'object') visit(e as Record<string, unknown>);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Merge stub urls into entities that already exist, without touching anything else.
+ *
+ * `saveEntities` overwrites a row's whole document, so persisting stubs as their own
+ * pass would blank the headcount and function shares that a company page supplied —
+ * the two fields that do the actual discriminating in scoring.
+ */
+export function withCompanyUrls(
+  entities: Map<string, Entity>,
+  urls: Map<string, Entity>,
+): Map<string, Entity> {
+  const out = new Map(entities);
+  for (const [id, stub] of urls) {
+    const existing = out.get(id);
+    if (existing === undefined) out.set(id, stub);
+    else if ((existing.linkedinUrl ?? null) === null) out.set(id, { ...existing, linkedinUrl: stub.linkedinUrl ?? null });
+  }
+  return out;
+}
+
 export function companyEntities(raws: unknown[], aliases: AliasMap): Map<string, Entity> {
   const out = new Map<string, Entity>();
 
@@ -472,6 +545,9 @@ export function companyEntities(raws: unknown[], aliases: AliasMap): Map<string,
         kind: 'company',
         name: d.name ?? d.slug ?? id,
         domain: d.domain,
+        // The page's own canonical url, so an entity resolved from a page is
+        // addressable for expansion exactly like one resolved from a position.
+        linkedinUrl: d.slug === null ? null : `https://www.linkedin.com/company/${d.slug}/`,
         headcountCurrent: d.headcount,
         parentEntityId: null,
         aliases: [],

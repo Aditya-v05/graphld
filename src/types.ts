@@ -118,6 +118,20 @@ export interface Entity {
   name: string;
   /** Companies only. */
   domain: string | null;
+  /**
+   * Companies only; the LinkedIn company page url, when a position named one.
+   *
+   * Persisted because graph expansion needs to ADDRESS a company we hold no roster
+   * for. Our own side is loaded from the store, so without this the employer of one
+   * of our investors is a name and nothing more — and a name cannot be fetched. The
+   * Samaipata route out of Enginy exists only because Íñigo's position carries the
+   * fund's page url, which was available at index time and previously discarded.
+   *
+   * Keyed alongside the entity id rather than by company name on purpose: the
+   * scripts matched expansion candidates on a normalised name, and name matching is
+   * exactly what `canonicalizeCompanyIds` exists to avoid.
+   */
+  linkedinUrl?: string | null;
   /** Companies only; today's headcount, aged backwards when scoring old spans. */
   headcountCurrent: number | null;
   /** A unit, cohort, or programme belongs to its company or school. */

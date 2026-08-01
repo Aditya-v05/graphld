@@ -28,6 +28,7 @@ const app: AppConfig = {
   pruning: { seniorityFloor: 'director', maxEnrich: 10, smallCompanyMax: 120 },
   pacing: { minDelayMs: 0, jitterMs: 0 },
   apollo: { maxRosterPages: 20 },
+  search: { maxHops: 3 },
 };
 
 /** Our champion: overlapped with the target company's VP Marketing at Stripe. */

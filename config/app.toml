@@ -60,3 +60,16 @@ jitter_ms = 1200
 # 40 pages therefore covers a 1,000-person company — which is the top of
 # graphld's stated target range.
 max_roster_pages = 40
+
+[search]
+# Hop ceiling for multi-hop path search.
+#
+# Three, because beyond that a path stops being an introduction. "My colleague knows
+# someone who knows someone who knows the target" describes a social network, not a
+# route anybody will walk. Three covers the shape that motivated deep search at all —
+# our seed investor, to his colleague at the fund, to the target's board member, to the
+# target — and stops there.
+#
+# Scoring already discourages length on its own, since every edge probability is below
+# one, so this is a statement about usefulness rather than about arithmetic.
+max_hops = 3
