@@ -3,7 +3,10 @@ import type { GraphPayload } from '@core/web/payload.js';
 import { visibleLeadIds } from '@core/web/graph-data.js';
 import { activeLeadFor, emphasisFor } from '@core/web/highlight.js';
 import { INITIAL_RUN_STATE, progressFraction, reduce, type RunState } from '@core/web/run-state.js';
+import type { ResolvedCompany } from './api/client.js';
 import { FixtureApi } from './api/fixtureApi.js';
+import { Onboarding } from './ui/Onboarding.js';
+import { EstimateGate } from './ui/EstimateGate.js';
 import { Constellation } from './graph/Constellation.js';
 import { LeadList } from './ui/LeadList.js';
 import { FilterPanel } from './ui/FilterPanel.js';
@@ -13,24 +16,63 @@ import './ui/panels.css';
 
 const api = new FixtureApi();
 
+type Screen = 'onboarding' | 'estimate' | 'run';
+
+/**
+ * The four screens of the real flow, in the order a customer meets them.
+ *
+ * They are not mockups: they talk to `GraphldApi`, which a backend will implement. The one
+ * shortcut is "open the finished run", which skips to results — most people will never watch
+ * a run, they will open a completed one, and forcing the demo path on every reload would be
+ * a lie about how the product is used.
+ */
 export function App(): JSX.Element {
+  const [screen, setScreen] = useState<Screen>('onboarding');
+  const [org, setOrg] = useState<ResolvedCompany | null>(null);
+  const [autoplay, setAutoplay] = useState(false);
   const [payload, setPayload] = useState<GraphPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (screen !== 'run' || payload !== null) return undefined;
     let live = true;
-    api.getGraph('')
+    api.getGraph(org?.id ?? '')
       .then((p) => { if (live) setPayload(p); })
       .catch((e: unknown) => { if (live) setError(String(e)); });
     return () => { live = false; };
-  }, []);
+  }, [screen, payload, org]);
+
+  const skipToResults = (): void => { setAutoplay(false); setScreen('run'); };
 
   return (
     <>
       <div className="grain" />
-      {error !== null && <Message text={error} />}
-      {error === null && payload === null && <Message text="loading run…" />}
-      {payload !== null && <Stage payload={payload} />}
+
+      {screen === 'onboarding' && (
+        <>
+          <Onboarding api={api} onResolved={(c) => { setOrg(c); setScreen('estimate'); }} />
+          <button type="button" className="skip" onClick={skipToResults}>
+            open the finished run →
+          </button>
+        </>
+      )}
+
+      {screen === 'estimate' && org !== null && (
+        <EstimateGate
+          api={api}
+          org={org}
+          onBack={() => setScreen('onboarding')}
+          onStart={() => { setAutoplay(true); setScreen('run'); }}
+        />
+      )}
+
+      {screen === 'run' && (
+        <>
+          {error !== null && <Message text={error} />}
+          {error === null && payload === null && <Message text="loading run…" />}
+          {payload !== null && <Stage payload={payload} autoplay={autoplay} />}
+        </>
+      )}
     </>
   );
 }
@@ -52,7 +94,7 @@ function Message({ text }: { text: string }): JSX.Element {
  * dependency, or letting node positions into React state. Emphasis is pushed imperatively
  * instead — React decides WHAT is emphasised, three.js applies it without a re-render.
  */
-function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
+function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean }): JSX.Element {
   const host = useRef<HTMLDivElement>(null);
   const graph = useRef<Constellation | null>(null);
   const [ready, setReady] = useState(false);
@@ -146,6 +188,13 @@ function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
   };
 
   useEffect(() => () => { stopReplay.current?.(); }, []);
+
+  // Arriving from the estimate gate means the run is starting now; arriving from
+  // "open the finished run" means it already finished.
+  useEffect(() => {
+    if (autoplay && ready) startReplay();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoplay, ready]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') pin(null); };

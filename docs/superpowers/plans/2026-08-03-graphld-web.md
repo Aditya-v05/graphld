@@ -853,20 +853,44 @@ Duplicates and reordering are not hypothetical: a reconnecting `EventSource` rep
 - Create: `web/src/ui/Onboarding.tsx`, `EstimateGate.tsx`
 - Modify: `web/src/api/fixtureApi.ts`
 
-- [ ] **Step 1: Onboarding** — company name and LinkedIn URL, then show what was matched
+- [x] **Step 1: Onboarding** — company name and LinkedIn URL, then show what was matched
   so a wrong resolution is caught before anything is spent. Fixture resolves any input to
   the recorded org.
-- [ ] **Step 2: Estimate gate** — CSV dropped in, parsed client-side for a row count only.
+- [x] **Step 2: Estimate gate** — CSV dropped in, parsed client-side for a row count only.
   Renders `RunEstimate` opaquely: `{amount, currency, unit, note}` plus
   `estimatedMinutes`. **No dollars-per-profile arithmetic in the UI** — the billing model
   is undecided and the UI must not assume one.
-- [ ] **Step 3:** Lead with duration, not cost. Two hours changes behaviour; eighteen
+- [x] **Step 3:** Lead with duration, not cost. Two hours changes behaviour; eighteen
   dollars does not.
-- [ ] **Step 4: Do not upload or read the CSV contents.** Row count only. The file never
+- [x] **Step 4: Do not upload or read the CSV contents.** Row count only. The file never
   leaves the browser in this build.
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ---
+
+**Deviations from plan, as built:**
+- **`previewTargetCsv` is its own pure module, and its restraint is the point.** It walks the
+  file counting rows and returns integers and column names only — never a row. Holding 4,426
+  strangers' names and urls in browser memory to display a number is the wrong trade, and the
+  same argument that chose the no-email profile tier applies here. Asserted: the returned
+  object contains no name, no email, no url, tested against the real 4,426-row file.
+- **It agrees with the pipeline.** Preview says 4,426 usable rows; the run reported 4,426 with
+  a url and 0 skipped. A gate that disagrees with the engine about how much work there is
+  would undercount the estimate.
+- **It reports an email column without reading one.** graphld never reads emails, and a
+  customer uploading a list that has them deserves to be told rather than left to assume.
+  The gate says the column will be ignored.
+- **A file with no LinkedIn column is refused, not counted as zero.** Silent zero is how a
+  malformed upload becomes "no leads found".
+- **`Start run` never appears until a usable file is parsed**, and nothing starts without it.
+- **"Open the finished run" skips onboarding.** Most people will never watch a run — they
+  open a completed one — and forcing the demo path on every reload would misrepresent how
+  the product is used.
+- **Duration leads the figures.** Two hours changes behaviour; eighteen dollars does not.
+  Tested that the hours are rendered and that money stays opaque — the component does no
+  per-profile arithmetic, it renders whatever `RunEstimate` hands it.
+
+
 
 ### Task 11: Polish
 
