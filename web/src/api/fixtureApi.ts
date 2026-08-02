@@ -9,8 +9,8 @@ import { parseEventLines, replay } from '../run/player.js';
 export class FixtureApi implements GraphldApi {
   private cached: GraphPayload | null = null;
 
-  /** Wall-clock speed for the replay. 100 turns the recorded two hours into ~72 seconds. */
-  constructor(private readonly speed = 100) {}
+  /** How long a replay should take on screen, whatever the run's real duration was. */
+  constructor(private readonly replaySeconds = 45) {}
 
   async getGraph(_runId: string): Promise<GraphPayload> {
     if (this.cached !== null) return this.cached;
@@ -62,7 +62,9 @@ export class FixtureApi implements GraphldApi {
       })
       .then((text) => {
         if (cancelled) return;
-        stopReplay = replay(parseEventLines(text), onEvent, { speed: this.speed });
+        stopReplay = replay(parseEventLines(text), onEvent, {
+          targetMs: this.replaySeconds * 1000,
+        });
       })
       .catch((e: unknown) => {
         if (cancelled) return;

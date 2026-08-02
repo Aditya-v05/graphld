@@ -9,12 +9,14 @@ import type { GraphldApi, ResolvedCompany } from '../api/client.js';
  * ExactTarget page claiming the same domain — and a wrong roster means every score after it
  * is computed against the wrong people.
  */
-export function Onboarding({ api, onResolved }: {
+export function Onboarding({ api, onResolved, seed }: {
   api: GraphldApi;
   onResolved: (c: ResolvedCompany) => void;
+  /** Prefilled from the loaded run, so the flow can be walked without typing. */
+  seed?: { name: string; linkedinUrl: string };
 }): JSX.Element {
-  const [name, setName] = useState('');
-  const [url, setUrl] = useState('');
+  const [name, setName] = useState(seed?.name ?? '');
+  const [url, setUrl] = useState(seed?.linkedinUrl ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [match, setMatch] = useState<ResolvedCompany | null>(null);

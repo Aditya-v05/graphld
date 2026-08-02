@@ -13,11 +13,17 @@ import type { GraphldApi, ResolvedCompany, RunEstimate } from '../api/client.js'
  * Money is rendered from an opaque `RunEstimate`. The billing model is undecided — metered,
  * bring-your-own-key, or flat with caps — so no per-profile arithmetic happens here.
  */
-export function EstimateGate({ api, org, onStart, onBack }: {
+export function EstimateGate({ api, org, onStart, onBack, seedCount }: {
   api: GraphldApi;
   org: ResolvedCompany;
   onStart: () => void;
   onBack: () => void;
+  /**
+   * Rows in the list the loaded run used. Offered as a shortcut so the gate can be seen
+   * without hunting for a CSV — it produces the same numbers the file would, because it is
+   * the same count the run reported.
+   */
+  seedCount?: number;
 }): JSX.Element {
   const [preview, setPreview] = useState<CsvPreview | null>(null);
   const [estimate, setEstimate] = useState<RunEstimate | null>(null);
@@ -32,6 +38,16 @@ export function EstimateGate({ api, org, onStart, onBack }: {
         void api.estimateRun({ orgId: org.id, targetCount: p.withLinkedIn }).then(setEstimate);
       }
     });
+  };
+
+  const useSeed = (): void => {
+    if (seedCount === undefined) return;
+    setFileName('the run\u2019s own target list');
+    setPreview({
+      totalRows: seedCount, withLinkedIn: seedCount,
+      linkedInColumn: 'linkedin_url', emailColumns: [], malformed: false,
+    });
+    void api.estimateRun({ orgId: org.id, targetCount: seedCount }).then(setEstimate);
   };
 
   const hours = estimate === null ? 0 : estimate.estimatedMinutes / 60;
@@ -52,6 +68,12 @@ export function EstimateGate({ api, org, onStart, onBack }: {
           />
           <span>{fileName ?? 'Choose a CSV'}</span>
         </label>
+
+        {preview === null && seedCount !== undefined && (
+          <button type="button" className="seed-link" onClick={useSeed}>
+            or use the list this run was built from ({seedCount.toLocaleString()} targets)
+          </button>
+        )}
 
         {preview !== null && preview.malformed && (
           <p className="warn">

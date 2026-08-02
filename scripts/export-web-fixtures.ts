@@ -14,14 +14,16 @@
  *     --org "Blitzy" --org-url https://www.linkedin.com/company/blitzy \
  *     --targets-total 4405
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Edge, Entity, Person } from '../src/types.js';
 import { openDb } from '../src/store/db.js';
 import { loadEntities, loadPeople } from '../src/store/people.js';
 import { loadAppConfig } from '../src/config.js';
 import { loadScoringConfig } from '../src/score/config.js';
-import { buildGraphPayload, type LeadInput, type RunEvent } from '../src/web/payload.js';
+import {
+  buildGraphPayload, personNodeId, type LeadInput, type RunEvent, type RunStage,
+} from '../src/web/payload.js';
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -115,41 +117,66 @@ const payload = buildGraphPayload({
 });
 
 /**
- * A recording of the run, synthesised from what was stored.
+ * The recording, read from what the run itself wrote.
  *
- * `predictions` keeps no per-target timestamp, so `progress` ticks are interpolated
- * linearly across the run. That paces the replay; it never invents a result. Every
- * `path_found` references a lead that exists in the payload, which is asserted below.
+ * Everything below used to be invented, and each invention was wrong in its own way. Paths
+ * were spread evenly across the run — they are not. They were ordered by SCORE, which says
+ * the pipeline finds the best leads first; it scans in sample order and has no idea which
+ * leads are good until afterwards. And the whole thing was laid over a hardcoded two hours
+ * that bore no relation to the run being exported.
+ *
+ * `scripts/run-batch.ts` now records phase boundaries, fetch progress and the moment each
+ * path was found. This turns those facts into the browser's event contract and invents
+ * nothing. Without the file it refuses rather than falling back to a plausible fiction —
+ * that fallback is exactly how the fiction stayed invisible.
  */
-const DURATION_MS = 2 * 60 * 60 * 1000;
-const events: RunEvent[] = [{ t: 0, type: 'stage', stage: 'resolve_company' }];
-events.push({ t: 1_500, type: 'stage', stage: 'index_roster' });
-
-const champions = [...new Set(payload.leads.map((l) => l.championId))];
-champions.forEach((id, i) => {
-  events.push({ t: 2_000 + i * 40, type: 'roster_person', nodeId: id });
-});
-
-const rosterDone = 2_000 + champions.length * 40 + 500;
-events.push({ t: rosterDone, type: 'stage', stage: 'load_targets' });
-events.push({ t: rosterDone + 200, type: 'targets_loaded', count: targetsTotal });
-events.push({ t: rosterDone + 400, type: 'stage', stage: 'scoring' });
-
-const span = DURATION_MS - rosterDone - 400;
-payload.leads.forEach((l, i) => {
-  const t = rosterDone + 400 + Math.round(((i + 1) / (payload.leads.length + 1)) * span);
-  events.push({ t, type: 'path_found', leadId: l.id });
-});
-for (let i = 1; i <= 60; i += 1) {
-  const t = rosterDone + 400 + Math.round((i / 60) * span);
-  events.push({
-    t,
-    type: 'progress',
-    scanned: Math.round((i / 60) * targetsTotal),
-    total: targetsTotal,
-  });
+const timingPath = arg('timing');
+if (timingPath === undefined || !existsSync(timingPath)) {
+  throw new Error(
+    'missing --timing <run-timing.json>. It is written next to paths.csv by ' +
+    'scripts/run-batch.ts. Without it there is no honest timeline to export, and a ' +
+    'synthesised one is worse than none.',
+  );
 }
-events.push({ t: DURATION_MS, type: 'stage', stage: 'complete' });
+
+interface RunTiming {
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  phases: { stage: string; t: number }[];
+  progress: { t: number; scanned: number; total: number }[];
+  foundAt: Record<string, number>;
+  rosterAt: Record<string, number>;
+}
+const timing = JSON.parse(readFileSync(timingPath, 'utf8')) as RunTiming;
+
+const events: RunEvent[] = [];
+for (const ph of timing.phases) {
+  events.push({ t: ph.t, type: 'stage', stage: ph.stage as RunStage });
+}
+
+// Roster arrivals, but only for champions that actually carry a lead — the graph holds no
+// node for the other 133, so announcing them would reference something unrenderable.
+const championIds = new Set(payload.leads.map((l) => l.championId));
+for (const [personId, t] of Object.entries(timing.rosterAt)) {
+  const nodeId = personNodeId(personId);
+  if (championIds.has(nodeId)) events.push({ t, type: 'roster_person', nodeId });
+}
+
+const loadT = timing.phases.find((p) => p.stage === 'load_targets')?.t ?? 0;
+events.push({ t: loadT, type: 'targets_loaded', count: targetsTotal });
+for (const p of timing.progress) {
+  events.push({ t: p.t, type: 'progress', scanned: p.scanned, total: p.total });
+}
+
+// Real find times, in the order the scan reached them.
+const leadByTarget = new Map(payload.leads.map((l) => [l.targetId, l.id]));
+let unmatchedFinds = 0;
+for (const [personId, t] of Object.entries(timing.foundAt)) {
+  const leadId = leadByTarget.get(personNodeId(personId));
+  if (leadId === undefined) { unmatchedFinds += 1; continue; }
+  events.push({ t, type: 'path_found', leadId });
+}
 events.sort((a, b) => a.t - b.t);
 
 // Fail loudly rather than shipping a replay that references a lead nobody can render.
@@ -158,6 +185,14 @@ for (const e of events) {
   if (e.type === 'path_found' && !leadIds.has(e.leadId)) {
     throw new Error(`event references unknown lead ${e.leadId}`);
   }
+}
+
+const foundEvents = events.filter((e) => e.type === 'path_found').length;
+if (foundEvents !== payload.leads.length) {
+  throw new Error(
+    `recording has ${foundEvents} find(s) but the payload has ${payload.leads.length} lead(s) — ` +
+    'the timing file and the database disagree about the same run',
+  );
 }
 
 mkdirSync(outDir, { recursive: true });
@@ -176,4 +211,10 @@ console.log(`  above display floor ${app.displayFloor}          : ${payload.lead
 if (skippedUnknownPerson > 0) console.log(`  SKIPPED, person not in store    : ${skippedUnknownPerson}`);
 console.log(`nodes ${payload.nodes.length} · links ${payload.links.length} · reachable ${payload.run.reachable} · dust ${payload.dustCount}`);
 console.log(`bands: ${[...byBand].map(([k, v]) => `${v} ${k}`).join(' · ')}`);
-console.log(`wrote ${graphPath} and ${eventsPath} (${events.length} events)`);
+const finds = Object.values(timing.foundAt).sort((a, b) => a - b);
+console.log(
+  `recording: ${(timing.durationMs / 1000).toFixed(1)}s real, ` +
+  `${events.length} events, finds ${(finds[0] ?? 0) / 1000}s..${(finds[finds.length - 1] ?? 0) / 1000}s`,
+);
+if (unmatchedFinds > 0) console.log(`  ${unmatchedFinds} recorded find(s) had no lead in the payload`);
+console.log(`wrote ${graphPath} and ${eventsPath}`);

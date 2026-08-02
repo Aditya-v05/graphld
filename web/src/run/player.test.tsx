@@ -98,3 +98,38 @@ describe('replay', () => {
     vi.advanceTimersByTime(1000);
   });
 });
+
+describe('replay pacing', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /**
+   * The bug a fixed multiplier caused: 100x was tuned for a two-hour recording, so a real
+   * 41-second one replayed in 0.4 seconds. Target duration is stable across run lengths.
+   */
+  it('takes the same wall-clock time for a short run as a long one', () => {
+    for (const span of [41_000, 7_200_000]) {
+      const seen: RunEvent[] = [];
+      replay([e(0, 'a'), e(span, 'b')], (x) => seen.push(x), { targetMs: 10_000 });
+      vi.advanceTimersByTime(9_000);
+      expect(seen, `span ${span}`).toHaveLength(1);
+      vi.advanceTimersByTime(2_000);
+      expect(seen, `span ${span}`).toHaveLength(2);
+    }
+  });
+
+  it('does not divide by zero when every event shares one instant', () => {
+    const seen: RunEvent[] = [];
+    expect(() => replay([e(5, 'a'), e(5, 'b')], (x) => seen.push(x), { targetMs: 1000 }))
+      .not.toThrow();
+    vi.advanceTimersByTime(10);
+    expect(seen).toHaveLength(2);
+  });
+
+  it('still honours an explicit speed when one is given', () => {
+    const seen: RunEvent[] = [];
+    replay([e(0, 'a'), e(1000, 'b')], (x) => seen.push(x), { speed: 10, targetMs: 999_999 });
+    vi.advanceTimersByTime(150);
+    expect(seen).toHaveLength(2);
+  });
+});

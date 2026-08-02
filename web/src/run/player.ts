@@ -14,7 +14,15 @@ import type { RunEvent } from '@core/web/payload.js';
  * separate frames when they happened at the same moment.
  */
 export interface ReplayOptions {
-  /** Wall-clock speed multiplier. 100 turns a two-hour run into ~72 seconds. */
+  /**
+   * How long the replay should take on the wall clock, regardless of how long the run did.
+   *
+   * A fixed multiplier was wrong: it was tuned for a two-hour recording, and the moment the
+   * recording became a real 41-second one the same 100x turned the whole thing into a
+   * 0.4-second flash. Scaling to a target duration is stable across any run length.
+   */
+  targetMs?: number;
+  /** Explicit multiplier, when a caller genuinely wants one. Overrides `targetMs`. */
   speed?: number;
   /** Skip straight to the end, delivering everything at once. */
   immediate?: boolean;
@@ -26,8 +34,10 @@ export function replay(
   onEvent: (e: RunEvent) => void,
   opts: ReplayOptions = {},
 ): () => void {
-  const speed = opts.speed ?? 100;
   const sorted = [...events].sort((a, b) => a.t - b.t);
+  const span = (sorted[sorted.length - 1]?.t ?? 0) - (sorted[0]?.t ?? 0);
+  const targetMs = opts.targetMs ?? 45_000;
+  const speed = opts.speed ?? (span > 0 ? Math.max(1e-6, span / targetMs) : 1);
 
   if (opts.immediate === true || speed <= 0) {
     for (const e of sorted) onEvent(e);

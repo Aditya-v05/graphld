@@ -34,14 +34,21 @@ export function App(): JSX.Element {
   const [payload, setPayload] = useState<GraphPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  /**
+   * The run is loaded up front rather than on arrival at the graph.
+   *
+   * Two reasons: onboarding can then be seeded with the company the fixture actually
+   * describes, so the flow is walkable without typing; and by the time someone reaches the
+   * graph the 700kb payload is already in hand, so ignition starts on the first frame
+   * instead of after a fetch.
+   */
   useEffect(() => {
-    if (screen !== 'run' || payload !== null) return undefined;
     let live = true;
-    api.getGraph(org?.id ?? '')
+    api.getGraph('')
       .then((p) => { if (live) setPayload(p); })
       .catch((e: unknown) => { if (live) setError(String(e)); });
     return () => { live = false; };
-  }, [screen, payload, org]);
+  }, []);
 
   const skipToResults = (): void => { setAutoplay(false); setScreen('run'); };
 
@@ -51,7 +58,13 @@ export function App(): JSX.Element {
 
       {screen === 'onboarding' && (
         <>
-          <Onboarding api={api} onResolved={(c) => { setOrg(c); setScreen('estimate'); }} />
+          <Onboarding
+            api={api}
+            onResolved={(c) => { setOrg(c); setScreen('estimate'); }}
+            {...(payload === null ? {} : {
+              seed: { name: payload.run.orgName, linkedinUrl: payload.run.orgLinkedinUrl },
+            })}
+          />
           <button type="button" className="skip" onClick={skipToResults}>
             open the finished run →
           </button>
@@ -64,6 +77,7 @@ export function App(): JSX.Element {
           org={org}
           onBack={() => setScreen('onboarding')}
           onStart={() => { setAutoplay(true); setScreen('run'); }}
+          {...(payload === null ? {} : { seedCount: payload.run.targetsTotal })}
         />
       )}
 
@@ -285,9 +299,12 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
  */
 function RunHud({ state }: { state: RunState }): JSX.Element {
   const pct = progressFraction(state);
-  const mins = Math.floor(state.elapsedMs / 60000);
-  const hh = String(Math.floor(mins / 60)).padStart(2, '0');
-  const mm = String(mins % 60).padStart(2, '0');
+  // A recorded run may be 41 seconds or two hours. Showing hh:mm for the first prints
+  // 00:00 for its entire duration, which reads as broken rather than fast.
+  const secs = Math.floor(state.elapsedMs / 1000);
+  const clock = secs < 3600
+    ? `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`
+    : `${String(Math.floor(secs / 3600)).padStart(2, '0')}:${String(Math.floor((secs % 3600) / 60)).padStart(2, '0')}`;
   const label: Record<RunState['stage'], string> = {
     resolve_company: 'resolving company',
     index_roster: 'indexing roster',
@@ -307,7 +324,7 @@ function RunHud({ state }: { state: RunState }): JSX.Element {
         </span>
       )}
       <span className="found">{state.found.size} found</span>
-      <span>{hh}:{mm}</span>
+      <span>{clock}</span>
       {state.error !== null && <span className="err">{state.error}</span>}
     </span>
   );

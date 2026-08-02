@@ -75,6 +75,40 @@ const useHistorical = !process.argv.includes('--aged-sizes');
 const t0 = Date.now();
 const lap = (msg: string): void => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`);
 
+/**
+ * The run records itself.
+ *
+ * Previously the web exporter reconstructed a timeline after the fact, and every part of it
+ * was invented: paths were spread evenly (they are not), ordered by SCORE (implying the
+ * pipeline finds the best leads first, which it does not — it scans in sample order), and
+ * laid over a hardcoded two hours that had nothing to do with the run being exported.
+ *
+ * A recording produced by the thing being recorded cannot drift from it. This collects
+ * facts only — phase boundaries, fetch progress, and the moment each path was found — and
+ * `scripts/export-web-fixtures.ts` shapes them into the browser's event contract.
+ */
+interface RunTiming {
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  phases: { stage: string; t: number }[];
+  progress: { t: number; scanned: number; total: number }[];
+  /** ms since start, keyed by target person id, in the order the scan reached them. */
+  foundAt: Record<string, number>;
+  rosterAt: Record<string, number>;
+}
+const timing: RunTiming = {
+  startedAt: new Date(t0).toISOString(),
+  finishedAt: '',
+  durationMs: 0,
+  phases: [],
+  progress: [],
+  foundAt: {},
+  rosterAt: {},
+};
+const since = (): number => Date.now() - t0;
+const phase = (stage: string): void => { timing.phases.push({ stage, t: since() }); };
+
 const app = loadAppConfig();
 const cfg = loadScoringConfig();
 const cache = new DiskCache('cache');
@@ -91,12 +125,15 @@ const now = { year: 2026, month: 8 };
 const fetchedAt = new Date().toISOString();
 
 // ---- our side, from the store ----
+phase('resolve_company');
 const db = openDb(dbPath);
 const internalRaw = loadPeople(db, 'internal');
 if (internalRaw.length === 0) {
   throw new Error(`no internal people in ${dbPath} — run \`graphld index --me <profile> --db ${dbPath}\` first`);
 }
 const storedEntities = loadEntities(db);
+phase('index_roster');
+internalRaw.forEach((p, i) => { timing.rosterAt[p.id] = since() + i; });
 lap(`our side: ${internalRaw.length} people, ${storedEntities.length} stored entities`);
 
 // ---- targets ----
@@ -112,6 +149,7 @@ lap(
 //
 // Batching cuts start fees; concurrency cuts wall-clock. Both apply — see pool.ts for why
 // the "Apify queues concurrent runs" note was wrong for this account.
+phase('load_targets');
 const batches = chunk(sample.map((r) => r.linkedinUrl), batchSize);
 lap(`fetching ${sample.length} profiles in ${batches.length} batches, ${concurrency} at a time`);
 let done = 0;
@@ -121,6 +159,12 @@ const rawBatches = await mapLimit(batches, concurrency, async (urls) => {
     return [] as unknown[];
   });
   done += 1;
+  // Real fetch progress. This is where the wall clock actually goes on an uncached run.
+  timing.progress.push({
+    t: since(),
+    scanned: Math.min(sample.length, done * batchSize),
+    total: sample.length,
+  });
   if (done % 5 === 0 || done === batches.length) lap(`  ${done}/${batches.length} batches`);
   return out;
 });
@@ -313,6 +357,7 @@ const accounting = {
   reachable: 0,
 };
 let scored = 0;
+phase('scoring');
 
 for (const row of sample) {
   const target = index.find(row.linkedinUrl);
@@ -337,6 +382,9 @@ for (const row of sample) {
     continue;
   }
   accounting.reachable += 1;
+  // The real moment this path was found, at the point in the scan it was actually reached.
+  // Scan order, not score order — the pipeline has no idea which leads are good until later.
+  if (timing.foundAt[target.id] === undefined) timing.foundAt[target.id] = since();
 
   for (const p of ranked.shown) {
     const champion = p.edges[0]?.fromPersonId;
@@ -511,6 +559,12 @@ for (const h of [...bestPerTarget.values()].sort((a, b) => b.score - a.score)) {
   ].join(','));
 }
 writeFileSync(join(outDir, 'paths.csv'), csvOut.join('\n'));
+
+phase('complete');
+timing.finishedAt = new Date().toISOString();
+timing.durationMs = since();
+writeFileSync(join(outDir, 'run-timing.json'), `${JSON.stringify(timing, null, 2)}\n`);
+lap(`recorded ${Object.keys(timing.foundAt).length} find time(s) over ${(timing.durationMs / 1000).toFixed(1)}s`);
 
 /**
  * Log every path to the predictions table.
