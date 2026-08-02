@@ -219,3 +219,41 @@ describe('isInvestorFirm', () => {
     expect(isInvestorFirm(null)).toBe(false);
   });
 });
+
+describe('a contested domain goes to the primary page', () => {
+  // Several distinct LinkedIn pages can declare the same website, because an acquired
+  // sub-brand keeps its own page and inherits the parent's domain. Measured: both
+  // `company/salesforce` (88,719 people) and `company/exacttarget` (98, dormant since the
+  // 2013 acquisition) list salesforce.com. Both resolved to `company:domain:salesforce.com`
+  // and the dead page won on ordering, so Salesforce scored as a 125-person company — an
+  // 8.8x inflation that put four fabricated leads into the top 24 of a live run.
+  const page = (slug: string, name: string, employeeCount: number): unknown =>
+    ({ universalName: slug, name, employeeCount, website: 'https://www.salesforce.com' });
+
+  it('the slug matching the domain wins, whatever the order', () => {
+    for (const order of [
+      [page('salesforce', 'Salesforce', 88719), page('exacttarget', 'ExactTarget', 98)],
+      [page('exacttarget', 'ExactTarget', 98), page('salesforce', 'Salesforce', 88719)],
+    ]) {
+      const out = companyEntities(order, {});
+      expect(out.get('company:domain:salesforce.com')?.headcountCurrent).toBe(88719);
+    }
+  });
+
+  it('the sub-brand still gets its own name and slug ids', () => {
+    // Only the DOMAIN claim is contested. ExactTarget is a real entity and must stay findable.
+    const out = companyEntities([
+      page('salesforce', 'Salesforce', 88719), page('exacttarget', 'ExactTarget', 98),
+    ], {});
+    expect(out.get('company:name:exacttarget')?.headcountCurrent).toBe(98);
+  });
+
+  it('falls back to the larger headcount when neither slug matches the domain', () => {
+    // A part cannot be bigger than its whole, so size is a structural tiebreak here.
+    const out = companyEntities([
+      { universalName: 'acme-emea', name: 'Acme EMEA', employeeCount: 40, website: 'https://acme.com' },
+      { universalName: 'acme-global', name: 'Acme Global', employeeCount: 9000, website: 'https://acme.com' },
+    ], {});
+    expect(out.get('company:domain:acme.com')?.headcountCurrent).toBe(9000);
+  });
+});

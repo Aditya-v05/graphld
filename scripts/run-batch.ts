@@ -137,7 +137,6 @@ lap(`normalized ${targetNorm.people.length} targets (${targetNorm.skipped} provi
 // SHARED companies, not by the target count.
 const entityMap = new Map<string, Entity>();
 for (const e of storedEntities) entityMap.set(e.id, e);
-
 // Matched on the NORMALISED COMPANY NAME, not the entity id.
 //
 // Ids are derived from each side's own spelling, so "JPMorgan Chase & Co." and "JPMorgan

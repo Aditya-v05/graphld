@@ -1,5 +1,5 @@
 import type { AliasMap } from '../entities.js';
-import { CHILD_SEP, resolveEntityId } from '../entities.js';
+import { CHILD_SEP, normalizeEntityName, resolveEntityId } from '../entities.js';
 import type { Entity, Function_, Person } from '../types.js';
 
 /**
@@ -548,6 +548,28 @@ export function withCompanyUrls(
   return out;
 }
 
+/**
+ * Which of two pages claiming one domain is the domain's PRIMARY page.
+ *
+ * A page whose slug matches the domain's label is the parent — `salesforce` for
+ * salesforce.com — and beats anything else. Failing that the larger headcount wins, which is
+ * a structural fact rather than a heuristic: when several pages share a domain, the others
+ * are sub-brands, regional arms or dormant acquisitions, and a part cannot be bigger than
+ * its whole.
+ */
+function winsDomain(candidate: CompanyDetails, incumbent: Entity): boolean {
+  const label = (candidate.domain ?? '').split('.')[0] ?? '';
+  const slugMatches = (s: string | null): boolean =>
+    s !== null && normalizeEntityName(s.replace(/-/g, ' ')) === normalizeEntityName(label);
+
+  if (slugMatches(candidate.slug)) return true;
+  const incumbentSlug = incumbent.linkedinUrl === null || incumbent.linkedinUrl === undefined
+    ? null
+    : /\/company\/([^/?#]+)/i.exec(incumbent.linkedinUrl)?.[1] ?? null;
+  if (slugMatches(incumbentSlug)) return false;
+  return (candidate.headcount ?? 0) > (incumbent.headcountCurrent ?? 0);
+}
+
 export function companyEntities(raws: unknown[], aliases: AliasMap): Map<string, Entity> {
   const out = new Map<string, Entity>();
 
@@ -558,14 +580,28 @@ export function companyEntities(raws: unknown[], aliases: AliasMap): Map<string,
     const shares = functionSharesFrom(raw);
     const ids: string[] = [];
     const label = d.name ?? d.slug ?? '';
-    if (d.domain !== null) ids.push(resolveEntityId('company', { name: label, domain: d.domain }, aliases));
+    const domainId = d.domain === null
+      ? null
+      : resolveEntityId('company', { name: label, domain: d.domain }, aliases);
+    if (domainId !== null) ids.push(domainId);
     if (d.name !== null) ids.push(resolveEntityId('company', { name: d.name }, aliases));
     // The slug is a third spelling worth covering: a position whose company name
     // differs from the page title ("Brex" vs "brexhq") still lands here.
     if (d.slug !== null) ids.push(resolveEntityId('company', { name: d.slug }, aliases));
 
     for (const id of ids) {
-      if (out.has(id)) continue;
+      // First page wins EXCEPT on a contested domain id, where the primary page wins.
+      //
+      // Several distinct LinkedIn pages can declare the same website, because an acquired
+      // sub-brand keeps its own page and inherits the parent's domain. Measured: both
+      // `linkedin.com/company/salesforce` (88,719 people) and
+      // `linkedin.com/company/exacttarget` (98 people, dormant since the 2013 acquisition)
+      // list salesforce.com, so both resolve to `company:domain:salesforce.com` — and the
+      // dead 98-person page won on ordering. Salesforce was then scored as a 125-person
+      // company, an 8.8x inflation of the size factor, which put four fabricated leads into
+      // the top 24 of a live run.
+      const existing = out.get(id);
+      if (existing !== undefined && !(id === domainId && winsDomain(d, existing))) continue;
       out.set(id, {
         id,
         kind: 'company',
