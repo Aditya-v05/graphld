@@ -11,6 +11,7 @@ import { DiskCache } from '../src/providers/cache.js';
 import { requireEnv } from '../src/config.js';
 import { readTargets } from '../src/pipeline/targets-csv.js';
 import { canonicalSlug } from '../src/identity.js';
+import { PersonIndex } from '../src/person-index.js';
 import { globSync } from 'node:fs';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
@@ -48,7 +49,7 @@ for (const r of rows) {
 // stage-2 bridges — and just 197 of the 4,426 targets could be joined. A zero result on 4.5%
 // of the list is not an answer. Every profile ever scraped is on disk with both its
 // publicIdentifier and its urn id, so the full join is free.
-const targetIds = new Map<string, string>();
+const index = new PersonIndex<string>();
 let cached = 0;
 for (const file of globSync('cache/**/*.json')) {
   let parsed: unknown;
@@ -61,10 +62,12 @@ for (const file of globSync('cache/**/*.json')) {
     if (typeof pid !== 'string' || typeof id !== 'string') continue;
     cached += 1;
     const label = wantSlug.get(pid.toLowerCase());
-    if (label !== undefined) targetIds.set(id, label);
+    // Registered under BOTH the urn and the slug, because an engagement record carries only
+    // the urn while the CSV carries only the slug.
+    if (label !== undefined) index.add({ linkedinId: id, linkedinSlug: pid }, label);
   }
 }
-console.log(`cache: ${cached} profile records -> ${targetIds.size} of ${wantSlug.size} targets joined by urn id`);
+console.log(`cache: ${cached} profile records indexed against ${wantSlug.size} target rows`);
 
 let reactions = 0, comments = 0;
 const hits: string[] = [];
@@ -76,14 +79,16 @@ for (const p of raw) {
     if (kind === 'reaction') reactions += list.length; else comments += list.length;
     for (const e of list) {
       const actor = (e['actor'] ?? e['author'] ?? e) as Record<string, unknown>;
-      const id = typeof actor['id'] === 'string' ? actor['id'] : null;
-      if (id !== null && targetIds.has(id)) {
-        hits.push(`${kind.toUpperCase()}  ${targetIds.get(id)}  on a post by ${String(author)}`);
-      }
+      const found = index.find(
+        typeof actor['id'] === 'string' ? actor['id']
+          : typeof actor['linkedinUrl'] === 'string' ? actor['linkedinUrl'] : null,
+      );
+      if (found !== undefined) hits.push(`${kind.toUpperCase()}  ${found}  on a post by ${String(author)}`);
     }
   }
 }
 console.log(`engagers seen: ${reactions} reactions, ${comments} comments`);
+for (const line of index.report('engager join', 0.0)) console.log(`  ${line}`);
 console.log(`\nTARGET-LIST HITS: ${hits.length}`);
 for (const h of [...new Set(hits)]) console.log(`   ${h}`);
 if (raw.length > 0 && reactions + comments === 0) {
