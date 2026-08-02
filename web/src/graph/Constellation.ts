@@ -2,6 +2,7 @@ import ForceGraph3D, { type ForceGraph3DInstance, type NodeObject } from '3d-for
 import * as THREE from 'three';
 import type { GraphPayload } from '@core/web/payload.js';
 import { buildRenderModel, type RenderModel, type RenderNode } from '@core/web/graph-data.js';
+import { computeLayout, type Vec3 } from '@core/web/layout.js';
 import { COLOR, PAPER, SIZE, SIZE_MAX, SIZE_PER_LEAD } from './theme.js';
 
 /**
@@ -63,6 +64,8 @@ function radiusFor(n: RenderNode): number {
 
 export class Constellation {
   readonly model: RenderModel;
+  /** Every node's final position, decided once. Ignition in Task 9 flies targets to these. */
+  readonly positions: Map<string, Vec3>;
   private readonly graph: ForceGraph3DInstance;
   private readonly disc: THREE.Texture;
   private readonly materials = new Map<string, THREE.SpriteMaterial>();
@@ -70,6 +73,7 @@ export class Constellation {
 
   constructor(container: HTMLElement, payload: GraphPayload) {
     this.model = buildRenderModel(payload);
+    this.positions = computeLayout(payload, this.model);
     this.disc = discTexture();
 
     this.graph = new ForceGraph3D(container)
@@ -81,8 +85,22 @@ export class Constellation {
       .linkColor(() => COLOR.link)
       .linkOpacity(0.16)
       .linkWidth(0)
+      /**
+       * No simulation, ever.
+       *
+       * `fx`/`fy`/`fz` pin a node outright — d3-force resets x to fx and vx to zero after
+       * every tick — and `cooldownTicks(0)` means there are no ticks to reset anything on.
+       * Belt and braces on purpose: the layout was computed once, in a pure function, and
+       * nothing in the render loop is allowed an opinion about where a node goes. That is
+       * what lets a target ignite and fly to a destination decided before it was found.
+       */
+      .cooldownTicks(0)
+      .warmupTicks(0)
       .graphData({
-        nodes: this.model.nodes.map((n) => ({ ...n })),
+        nodes: this.model.nodes.map((n) => {
+          const p = this.positions.get(n.id) ?? { x: 0, y: 0, z: 0 };
+          return { ...n, x: p.x, y: p.y, z: p.z, fx: p.x, fy: p.y, fz: p.z };
+        }),
         links: this.model.links.map((l) => ({ ...l })),
       });
 
@@ -100,6 +118,10 @@ export class Constellation {
     // The default lights exist for the library's lit spheres. Sprites are unlit, and on a
     // pale ground a stray directional light only tints the palette.
     this.graph.lights([new THREE.AmbientLight(0xffffff, 1)]);
+
+    // Frame the constellation once. Not on any later trigger — automatic camera movement
+    // during a two-hour run is nauseating, and the design rules it out.
+    this.graph.zoomToFit(0, 90);
   }
 
   private spriteFor(n: NodeDatum): THREE.Object3D {

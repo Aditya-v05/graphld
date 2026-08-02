@@ -467,7 +467,7 @@ fake timers, calls `dispose()`, and asserts no listeners remain. Assert nothing 
 - Modify: `web/src/graph/Constellation.ts`
 - Test: `web/src/graph/layout.test.ts`
 
-- [ ] **Step 1: Write the determinism test first**
+- [x] **Step 1: Write the determinism test first**
 
 ```ts
 it('produces identical positions for identical input', () => {
@@ -484,7 +484,7 @@ it('places every target in a shell around its own entity', () => {
 });
 ```
 
-- [ ] **Step 2: Implement `seedPositions`**
+- [x] **Step 2: Implement `seedPositions`**
 
 Phyllotaxis over node index for entities and champions:
 
@@ -500,7 +500,7 @@ function seed(i: number, n: number, r: number) {
 
 Determinism comes from this seed, not from the simulation. That is why it is tested.
 
-- [ ] **Step 3: Warm up, then freeze**
+- [x] **Step 3: Warm up, then freeze**
 
 Feed entities and champions only, with seeded positions. `warmupTicks(120)` to converge
 without rendering, `cooldownTicks(0)` to stop dead. Read the settled coordinates back off
@@ -511,14 +511,46 @@ does not document it. If it does not work, pin via `nodePositionUpdate` returnin
 stored coordinate instead — either way the outcome is the same and this is the moment to
 find out which.
 
-- [ ] **Step 4: Shell the targets**
+- [x] **Step 4: Shell the targets**
 
 Each target gets a slot around its entity derived from its index within that entity's
 target list, so the arrangement is stable and collision-free without a simulation.
 
-- [ ] **Step 5: Run, confirm the constellation is recognisable across reloads. Commit**
+- [x] **Step 5: Run, confirm the constellation is recognisable across reloads. Commit**
 
 ---
+
+**Deviations from plan, as built:**
+- **The whole layout is pure, not just the seed.** The plan had the simulation running
+  inside the renderer. `d3-force-3d` imports and runs fine under plain node, so
+  `src/web/layout.ts` calls `stop()` then `tick(320)` synchronously and returns a
+  `Map<nodeId, Vec3>`. Determinism, finiteness, shell placement and collision-freedom are
+  therefore all testable — including against the real 158-node fixture — rather than
+  asserted about a canvas nobody can inspect.
+- **Fixed tick count, never alpha-driven convergence.** Two runs must do identical work.
+- **`fx`/`fy`/`fz` used directly**, as Task 3 established they are supported. Paired with
+  `cooldownTicks(0)` and `warmupTicks(0)` — belt and braces, because the layout is decided
+  in a pure function and nothing in the render loop may hold an opinion about it.
+- **`d3-force-3d` promoted to an explicit root dependency** rather than relied on through
+  `three-forcegraph`'s hoisting, and given a hand-written `.d.ts` covering only the surface
+  used. `any` would have turned a mistyped force name into a silently absent force, which
+  moves every node without failing anything.
+- **Shell radius grows with crowd size** (`+8%` per extra target, capped) so a hub employer
+  with twenty targets does not overlap itself.
+- **Entities get a collision radius scaled by lead count**, so a hub is not buried under the
+  champions hanging off it.
+- **A target reachable through several entities anchors to the sorted-first one.** It can
+  only sit in one place, and sorting makes that choice stable instead of link-order
+  dependent.
+- **Orphan targets** (no link at all — a recommendation edge names no employer) are placed
+  on an outer sphere rather than left to default to the origin on top of everything.
+- **`zoomToFit` runs once at construction and on no later trigger**, per the design's rule
+  against automatic camera movement.
+- **`web/tsconfig.json` includes `../src/web/d3-force-3d.d.ts`** — its `include: ["src"]`
+  does not reach declarations in the root workspace, and `vite build` never caught it
+  because esbuild does not typecheck.
+
+
 
 ### Task 5: Hover, select, dim, camera
 

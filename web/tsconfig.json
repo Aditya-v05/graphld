@@ -17,5 +17,5 @@
     "skipLibCheck": true,
     "paths": { "@core/*": ["../src/*"] }
   },
-  "include": ["src"]
+  "include": ["src", "../src/web/d3-force-3d.d.ts"]
 }
