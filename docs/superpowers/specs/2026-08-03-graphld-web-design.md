@@ -304,8 +304,14 @@ a run, they will open a finished one.
 
 ## One opinion about thresholds
 
-Band cutoffs and the display floor are read from `config/scoring.toml` and passed through
-in `graph.json`. The web layer must not hold its own copy.
+Band cutoffs and the display floor are read from `config/app.toml` and passed through in
+`graph.json`. The web layer must not hold its own copy.
+
+As of writing, neither is true yet. `display_floor` is in `app.toml`, but the band cutoffs
+are a hardcoded ternary at `scripts/run-batch.ts:412` — `0.6 / 0.4 / 0.25` — and exist
+nowhere else. Adding a third consumer of those numbers without first moving them into
+config is how the next contradiction gets written, so that move is the first task of the
+build rather than a cleanup afterwards.
 
 This is not hypothetical tidiness. The CSV exporter previously kept its own flag threshold
 and ended up contradicting the scorer — flagging rows at ≤6 months after the duration

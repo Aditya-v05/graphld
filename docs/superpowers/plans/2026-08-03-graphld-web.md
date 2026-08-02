@@ -1,0 +1,602 @@
+# graphld web implementation plan
+
+**Spec:** `docs/superpowers/specs/2026-08-03-graphld-web-design.md`
+
+**Goal:** a browser UI that renders a warm-path run — live or finished — as a 3D
+constellation with an auditable evidence card behind every lead, built against fixtures
+generated from the existing SQLite.
+
+**Architecture:** npm workspace `web/` beside the existing `src/`. Vite + React +
+TypeScript. `3d-force-graph` owns the render loop inside a ref'd div; React owns the glass
+panels and re-renders only on discrete state changes. Everything reaches data through one
+`GraphldApi` interface with a fixture implementation today and an HTTP implementation when
+the backend spine lands.
+
+**Tech stack:** vite, react, react-dom, 3d-force-graph, three, zustand, vitest.
+
+## Global constraints
+
+- **Node positions never enter React state**, and the graph instance is never a dependency
+  of a `useEffect` that could tear it down.
+- **Nothing in `web/` calls `fetch` or imports from `fixtures/`** except
+  `web/src/api/fixtureApi.ts`. That rule is what makes the backend swap a swap.
+- **Band cutoffs and the display floor have exactly one home**, `config/app.toml`. No
+  component restates them.
+- **No identity for unreachable targets** ever reaches `graph.json`. Dust is a count.
+- The purity guard's globs stay as they are — `src/match`, `src/score`, `src/path`. `web/`
+  is never added to them.
+- Existing test suite (973 tests) must stay green after every task.
+- TypeScript `strict` and `exactOptionalPropertyTypes` apply to `web/` too.
+- ESM throughout, `.js` specifiers on relative imports in `src/`.
+
+---
+
+### Task 1: Band thresholds move into config
+
+The web layer would be the third place these numbers live. Move them before adding a
+consumer, not after.
+
+**Files:**
+- Modify: `config/app.toml`
+- Modify: `src/config.ts:5-60`
+- Create: `src/score/band.ts`
+- Modify: `scripts/run-batch.ts:412`
+- Test: `tests/score/band.test.ts`
+
+**Interfaces produced:**
+- `type Band = 'very strong' | 'strong' | 'medium' | 'weak'`
+- `interface BandThresholds { veryStrong: number; strong: number; medium: number }`
+- `bandFor(score: number, t: BandThresholds): Band`
+- `AppConfig.bands: BandThresholds`
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+// tests/score/band.test.ts
+import { describe, it, expect } from 'vitest';
+import { bandFor } from '../../src/score/band.js';
+import { loadAppConfig } from '../../src/config.js';
+
+const T = { veryStrong: 0.6, strong: 0.4, medium: 0.25 };
+
+describe('bandFor', () => {
+  it('reproduces the ternary it replaces', () => {
+    expect(bandFor(0.71, T)).toBe('very strong');
+    expect(bandFor(0.60, T)).toBe('very strong');   // boundary is inclusive
+    expect(bandFor(0.5999, T)).toBe('strong');
+    expect(bandFor(0.40, T)).toBe('strong');
+    expect(bandFor(0.3999, T)).toBe('medium');
+    expect(bandFor(0.25, T)).toBe('medium');
+    expect(bandFor(0.2499, T)).toBe('weak');
+    expect(bandFor(0, T)).toBe('weak');
+  });
+
+  it('is loaded from config rather than restated', () => {
+    const app = loadAppConfig();
+    expect(app.bands).toEqual(T);
+  });
+});
+```
+
+- [ ] **Step 2: Run it and watch it fail**
+
+`npx vitest run tests/score/band.test.ts` — expect "Cannot find module '../../src/score/band.js'".
+
+- [ ] **Step 3: Add the config block**
+
+```toml
+# config/app.toml — append AFTER display_floor, BEFORE the first [table] header.
+# (A bare key written after a table header becomes a member of that table. That is
+# exactly how ttl_days and display_floor went missing once already.)
+
+# Score bands, purely presentational — they change what a lead is called, never how it
+# ranks. Lifted out of a ternary in scripts/run-batch.ts so the CSV exporter, the web
+# payload and the CLI cannot drift into three opinions about the same number.
+[bands]
+very_strong = 0.6
+strong = 0.4
+medium = 0.25
+```
+
+- [ ] **Step 4: Extend the schema and the type**
+
+```ts
+// src/config.ts — inside AppConfigSchema, after search:
+  bands: z.object({
+    very_strong: z.number().min(0).max(1),
+    strong: z.number().min(0).max(1),
+    medium: z.number().min(0).max(1),
+  }),
+
+// inside interface AppConfig:
+  bands: BandThresholds;
+
+// inside the returned object in loadAppConfig:
+  bands: {
+    veryStrong: raw.bands.very_strong,
+    strong: raw.bands.strong,
+    medium: raw.bands.medium,
+  },
+```
+
+Import `BandThresholds` from `./score/band.js`.
+
+- [ ] **Step 5: Write the pure function**
+
+```ts
+// src/score/band.ts
+/**
+ * Presentational grade for a score. Pure, and deliberately in `src/score/` so the
+ * purity guard forbids it reaching for config or the clock on its own — thresholds
+ * arrive as an argument, from `AppConfig.bands`.
+ */
+export type Band = 'very strong' | 'strong' | 'medium' | 'weak';
+
+export interface BandThresholds {
+  veryStrong: number;
+  strong: number;
+  medium: number;
+}
+
+export function bandFor(score: number, t: BandThresholds): Band {
+  if (score >= t.veryStrong) return 'very strong';
+  if (score >= t.strong) return 'strong';
+  if (score >= t.medium) return 'medium';
+  return 'weak';
+}
+```
+
+- [ ] **Step 6: Replace the ternary**
+
+At `scripts/run-batch.ts:412`, delete the local `band` helper and call
+`bandFor(n, app.bands)` instead. `app` is already in scope in that file.
+
+- [ ] **Step 7: Run the full suite**
+
+`npm test` — 973 existing tests plus the new ones, all green. Then regenerate the CSV and
+confirm the band column is byte-identical to the committed one for the same input.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add config/app.toml src/config.ts src/score/band.ts scripts/run-batch.ts tests/score/band.test.ts
+git commit -m "Give the score bands one home before adding a third reader"
+```
+
+---
+
+### Task 2: Workspace scaffold and the fixture exporter
+
+**Files:**
+- Modify: `package.json` (workspaces)
+- Create: `web/package.json`, `web/tsconfig.json`, `web/vite.config.ts`, `web/index.html`
+- Create: `web/src/main.tsx`, `web/src/App.tsx`
+- Create: `src/web/payload.ts` (the shared payload types)
+- Create: `scripts/export-web-fixtures.ts`
+- Test: `tests/web/payload.test.ts`
+- Modify: `.gitignore` (add `fixtures/web/`)
+
+**Interfaces consumed:** `bandFor`, `AppConfig.bands` from Task 1; `Person`, `Entity`,
+`Edge` from `src/types.ts`; `openDb`, `loadPeople`, `loadEntities` from `src/store/`.
+
+**Interfaces produced:** `GraphPayload`, `GraphNode`, `GraphLink`, `Lead`, `RunEvent`,
+`RunStage` — all from `src/web/payload.ts`, imported by both the exporter and `web/`.
+
+- [ ] **Step 1: Declare the workspace**
+
+```json
+// package.json — add at top level
+"workspaces": [".", "web"],
+```
+
+- [ ] **Step 2: Scaffold web/**
+
+```bash
+npm create vite@latest web -- --template react-ts
+```
+
+Then in `web/package.json` set `"name": "@graphld/web"`, and add:
+`3d-force-graph`, `three`, `zustand`. In `web/tsconfig.json` set `"strict": true` and
+`"exactOptionalPropertyTypes": true`, and add a path alias so `@core/*` resolves to
+`../src/*`.
+
+- [ ] **Step 3: Write the payload types**
+
+`src/web/payload.ts` — transcribe the full contract from the spec's "The data contract"
+section verbatim: `RunStage`, `GraphPayload`, `GraphNode`, `GraphLink` (note `leadIds` is
+an **array**), `Lead`, `RunEvent`. Import `Edge`, `EntityKind`, `SizeBasis` from
+`../types.js`.
+
+This file lives under `src/` rather than `web/` so the eventual server can import it
+without depending on the frontend workspace.
+
+- [ ] **Step 4: Write the failing exporter test**
+
+```ts
+// tests/web/payload.test.ts
+import { describe, it, expect } from 'vitest';
+import { buildGraphPayload } from '../../src/web/payload.js';
+import { fixtureRun } from '../helpers/fixture-run.js';   // small hand-built run
+
+describe('buildGraphPayload', () => {
+  const p = buildGraphPayload(fixtureRun());
+
+  it('gives every lead its edges, factors intact', () => {
+    expect(p.leads.length).toBeGreaterThan(0);
+    for (const l of p.leads) {
+      expect(l.edges.length).toBe(l.hops);
+      for (const e of l.edges) expect(Object.keys(e.factors).length).toBeGreaterThan(0);
+    }
+  });
+
+  it('shares a link between every lead that traverses it', () => {
+    const shared = p.links.find((l) => l.leadIds.length > 1);
+    expect(shared, 'fixture must contain two leads through one entity').toBeDefined();
+  });
+
+  it('counts dust rather than naming it', () => {
+    expect(p.dustCount).toBe(p.run.targetsTotal - p.run.reachable);
+    const json = JSON.stringify(p);
+    for (const name of fixtureRun().unreachableNames) {
+      expect(json).not.toContain(name);
+    }
+  });
+
+  it('carries no email address anywhere', () => {
+    expect(JSON.stringify(p)).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
+  });
+
+  it('bands match config, not a local opinion', () => {
+    for (const l of p.leads) {
+      if (l.score >= p.bands.veryStrong) expect(l.band).toBe('very strong');
+    }
+  });
+});
+```
+
+- [ ] **Step 5: Run it, watch it fail, then implement `buildGraphPayload`**
+
+Pure function, no DB access — it takes already-loaded people, entities, prediction rows,
+band thresholds and run metadata, and returns a `GraphPayload`. Keeping it pure is what
+makes the test above possible without a fixture database.
+
+Node ids: people as `p:${canonicalSlug(url)}`, entities as `e:${entityId}`. Build `links`
+by walking each lead's edges and accumulating `leadIds` into a `Map` keyed by
+`${source}|${target}`, so a shared champion→entity link collects both leads.
+
+- [ ] **Step 6: Write the CLI wrapper**
+
+`scripts/export-web-fixtures.ts` — opens the DB, loads people and entities, selects
+`predictions WHERE created_at >= :since`, calls `buildGraphPayload`, writes
+`fixtures/web/graph.json`.
+
+`--since <iso>` is required. There is no `runs` table yet, so a run is identified by its
+timestamp window; the spine adds a real run id and this argument goes away.
+
+- [ ] **Step 7: Generate against the real Blitzy run and eyeball it**
+
+Expect `reachable: 75`, `dustCount: 4330`, and 2 / 9 / 8 / 56 across the bands.
+
+- [ ] **Step 8: Commit**
+
+---
+
+### Task 3: The static constellation
+
+No animation, no interaction. Get 200 nodes on screen from `graph.json`.
+
+**Files:**
+- Create: `web/src/api/client.ts` (the `GraphldApi` interface)
+- Create: `web/src/api/fixtureApi.ts`
+- Create: `web/src/graph/Constellation.ts`
+- Create: `web/src/graph/theme.ts`
+- Modify: `web/src/App.tsx`
+- Test: `web/src/graph/Constellation.smoke.test.ts`
+
+**Interfaces produced:**
+
+```ts
+// web/src/api/client.ts
+export interface GraphldApi {
+  resolveCompany(input: { name: string; linkedinUrl: string }): Promise<ResolvedCompany>;
+  estimateRun(input: { orgId: string; targetCount: number }): Promise<RunEstimate>;
+  startRun(input: { orgId: string; targetCount: number }): Promise<{ runId: string }>;
+  getGraph(runId: string): Promise<GraphPayload>;
+  subscribe(runId: string, onEvent: (e: RunEvent) => void): () => void;
+}
+
+export interface RunEstimate {
+  amount: number; currency: string; unit: string; note: string;
+  estimatedMinutes: number;
+}
+```
+
+- [ ] **Step 1: Theme tokens**
+
+```ts
+// web/src/graph/theme.ts
+export const COLOR = {
+  champion: 0x22d3ee,
+  bridge:   0xa78bfa,
+  entity:   0x94a3b8,
+  target:   0xfbbf24,
+  dust:     0x334155,
+  link:     0x7dc3e6,
+} as const;
+
+export const SIZE = { champion: 2.3, bridge: 2.3, entity: 3.1, target: 2.0 } as const;
+```
+
+- [ ] **Step 2: Mount the graph, once**
+
+`Constellation.ts` is a plain class, not a component. Constructor takes an
+`HTMLDivElement` and a `GraphPayload`, builds the `ForceGraph3D` instance, and exposes
+`dispose()`. `App.tsx` mounts it in a `useEffect` with an empty dependency array and a
+`ref`.
+
+Configure: `nodeThreeObject` returning a sprite coloured by `node.type`,
+`nodeVal` from `SIZE`, `backgroundColor('#060a14')`, `showNavInfo(false)`.
+
+- [ ] **Step 3: Smoke test**
+
+Mounts into a detached div under jsdom with a stubbed WebGL context, runs ten frames via
+fake timers, calls `dispose()`, and asserts no listeners remain. Assert nothing visual.
+
+- [ ] **Step 4: Commit**
+
+---
+
+### Task 4: Deterministic frozen layout
+
+**Files:**
+- Create: `web/src/graph/layout.ts`
+- Modify: `web/src/graph/Constellation.ts`
+- Test: `web/src/graph/layout.test.ts`
+
+- [ ] **Step 1: Write the determinism test first**
+
+```ts
+it('produces identical positions for identical input', () => {
+  const a = seedPositions(payload);
+  const b = seedPositions(payload);
+  expect(a).toEqual(b);
+});
+
+it('places every target in a shell around its own entity', () => {
+  const pos = layoutTargets(payload, seedPositions(payload));
+  for (const t of targetsOf(payload)) {
+    expect(distance(pos[t.id], pos[entityOf(t)])).toBeCloseTo(SHELL_RADIUS, 1);
+  }
+});
+```
+
+- [ ] **Step 2: Implement `seedPositions`**
+
+Phyllotaxis over node index for entities and champions:
+
+```ts
+const GOLDEN = Math.PI * (3 - Math.sqrt(5));
+function seed(i: number, n: number, r: number) {
+  const y = 1 - (i / Math.max(1, n - 1)) * 2;
+  const rad = Math.sqrt(Math.max(0, 1 - y * y));
+  const th = GOLDEN * i;
+  return { x: Math.cos(th) * rad * r, y: y * r, z: Math.sin(th) * rad * r };
+}
+```
+
+Determinism comes from this seed, not from the simulation. That is why it is tested.
+
+- [ ] **Step 3: Warm up, then freeze**
+
+Feed entities and champions only, with seeded positions. `warmupTicks(120)` to converge
+without rendering, `cooldownTicks(0)` to stop dead. Read the settled coordinates back off
+the node objects and keep them.
+
+**Verify here:** whether setting `fx`/`fy`/`fz` on the node objects pins them. The README
+does not document it. If it does not work, pin via `nodePositionUpdate` returning the
+stored coordinate instead — either way the outcome is the same and this is the moment to
+find out which.
+
+- [ ] **Step 4: Shell the targets**
+
+Each target gets a slot around its entity derived from its index within that entity's
+target list, so the arrangement is stable and collision-free without a simulation.
+
+- [ ] **Step 5: Run, confirm the constellation is recognisable across reloads. Commit**
+
+---
+
+### Task 5: Hover, select, dim, camera
+
+**Files:**
+- Create: `web/src/state/store.ts` (zustand)
+- Modify: `web/src/graph/Constellation.ts`
+- Test: `web/src/state/store.test.ts`
+
+- [ ] **Step 1: The store**
+
+```ts
+interface UiState {
+  hoveredId: string | null;
+  pinnedLeadId: string | null;
+  filters: { hops: Set<1 | 2>; hideWeak: boolean };
+  setHovered(id: string | null): void;
+  pin(leadId: string | null): void;
+}
+```
+
+`hideWeak` defaults to `true` — 56 of 75 are weak and the honest default is the 19 worth
+acting on.
+
+- [ ] **Step 2: Wire `onNodeHover` and `onNodeClick`** into the store. React panels
+  subscribe; the graph reads the store directly in its own loop.
+
+- [ ] **Step 3: Dimming**
+
+Non-path nodes drop to ~15% opacity. **Measure whether the colour-accessor plus
+`refresh()` route rebuilds geometry.** Hover fires continuously — if `refresh()` shows up
+in a profile, mutate `material.opacity` on the retained sprite objects instead and never
+call it on hover.
+
+- [ ] **Step 4: Write the performance test**
+
+Assert that a hover transition performs no geometry allocation — spy on the graph's
+`refresh` and assert it is not called by `setHovered`.
+
+- [ ] **Step 5: Camera framing**
+
+On pin, `cameraPosition(framing(lead), centroid(lead), 800)`. No automatic camera movement
+on any other trigger.
+
+- [ ] **Step 6: Commit**
+
+---
+
+### Task 6: The glass shell
+
+**Files:**
+- Create: `web/src/ui/Shell.tsx`, `LeadList.tsx`, `FilterPanel.tsx`, `Scrim.tsx`
+- Create: `web/src/ui/tokens.css`
+- Test: `web/src/ui/LeadList.test.tsx`
+
+- [ ] **Step 1: Panels** — floating, `backdrop-filter: blur(14px)`, over the full-bleed
+  canvas. Lead list top-left, filters top-right.
+- [ ] **Step 2: Bidirectional highlight** — row hover sets `hoveredId`; node hover scrolls
+  the matching row into view and highlights it. One source of truth, both directions.
+- [ ] **Step 3: The scrim** — dust culls and the graph dims inside each panel's screen
+  rect. Not more blur; more blur is the trap.
+- [ ] **Step 4: Test** that the list renders 19 rows with `hideWeak` on, 75 with it off,
+  and that keyboard navigation reaches every row. The list is the accessible surface —
+  the graph is not one.
+- [ ] **Step 5: Commit**
+
+---
+
+### Task 7: The evidence card
+
+**Files:**
+- Create: `web/src/ui/EvidenceCard.tsx`, `FactorBars.tsx`
+- Test: `web/src/ui/EvidenceCard.test.tsx`
+
+- [ ] **Step 1: Glance state** — score ring, name, title, company, one line of why, and
+  any flag. Follows the cursor on hover.
+- [ ] **Step 2: Pinned state** — unfolds the ledger in place: every entry in
+  `edge.factors` as a signed bar off a neutral midline, the product, then the noisy-OR
+  against `edge.corroborating[]`, then flags, then actions.
+- [ ] **Step 3: Render factors generically.** Iterate `Object.entries(edge.factors)` —
+  never a hardcoded list. A new factor in the scorer must appear in the card with no web
+  change, which is the same drift argument as the bands.
+- [ ] **Step 4: Test** against a real two-hop lead that both hops render, and against a
+  lead with `corroborating` that the noisy-OR line appears.
+- [ ] **Step 5: Commit**
+
+---
+
+### Task 8: The event reducer and player
+
+Pure logic, no rendering. This is the piece the live backend will reuse untouched.
+
+**Files:**
+- Create: `web/src/run/reducer.ts`, `web/src/run/player.ts`
+- Modify: `web/src/api/fixtureApi.ts` (implement `subscribe`)
+- Test: `web/src/run/reducer.test.ts`
+
+- [ ] **Step 1: Write the reducer test first**
+
+```ts
+it('is idempotent under duplicate events', () => {
+  const e: RunEvent = { t: 10, type: 'path_found', leadId: 'l1' };
+  expect(reduce(reduce(S0, e), e)).toEqual(reduce(S0, e));
+});
+
+it('tolerates out-of-order arrival', () => {
+  const a = [e1, e2, e3].reduce(reduce, S0);
+  const b = [e3, e1, e2].reduce(reduce, S0);
+  expect(b.foundLeadIds).toEqual(a.foundLeadIds);
+});
+
+it('never regresses the stage', () => {
+  const s = reduce(reduce(S0, stage('complete')), stage('scoring'));
+  expect(s.stage).toBe('complete');
+});
+```
+
+Duplicates and reordering are not hypothetical: a reconnecting `EventSource` replays.
+
+- [ ] **Step 2: Implement `reduce`** as a pure `(RunState, RunEvent) => RunState`.
+- [ ] **Step 3: The player** — reads `events.jsonl`, emits on a clock scaled by
+  `speed` (default 100×), returns an unsubscribe. Same callback signature the HTTP
+  implementation will use.
+- [ ] **Step 4: Extend the exporter** to emit `events.jsonl` from stored timestamps,
+  interpolating `progress` linearly where per-target times were not recorded. Every
+  `path_found` must reference a lead that exists in `graph.json` — assert it.
+- [ ] **Step 5: Commit**
+
+---
+
+### Task 9: Dust and ignition
+
+**Files:**
+- Create: `web/src/graph/Dust.ts`
+- Modify: `web/src/graph/Constellation.ts`
+
+- [ ] **Step 1: The dust cloud** — one `THREE.Points`, `dustCount` vertices on a
+  deterministic outer shell, added to `graph.scene()`. It is never a graph node.
+- [ ] **Step 2: Hide targets until found** — `nodeVisibility(n => n.type !== 'target' ||
+  found.has(n.id))`.
+- [ ] **Step 3: Ignition** — on `path_found`, claim a dust vertex, fade it out of the
+  buffer, reveal the target node, and drive it from the dust coordinate to its final
+  coordinate via `nodePositionUpdate` over ~900ms with smoothstep easing. The destination
+  was fixed in Task 4, which is the only reason this can work.
+- [ ] **Step 4: Cull on completion** — on `stage: 'complete'`, fade the whole cloud out.
+  Resting state is the constellation.
+- [ ] **Step 5: Bloom** — `UnrealBloomPass` on `postProcessingComposer()`.
+- [ ] **Step 6: Profile** at 4,330 dust + 200 nodes. Target 60fps on integrated graphics.
+- [ ] **Step 7: Commit**
+
+---
+
+### Task 10: Onboarding and the estimate gate
+
+**Files:**
+- Create: `web/src/ui/Onboarding.tsx`, `EstimateGate.tsx`
+- Modify: `web/src/api/fixtureApi.ts`
+
+- [ ] **Step 1: Onboarding** — company name and LinkedIn URL, then show what was matched
+  so a wrong resolution is caught before anything is spent. Fixture resolves any input to
+  the recorded org.
+- [ ] **Step 2: Estimate gate** — CSV dropped in, parsed client-side for a row count only.
+  Renders `RunEstimate` opaquely: `{amount, currency, unit, note}` plus
+  `estimatedMinutes`. **No dollars-per-profile arithmetic in the UI** — the billing model
+  is undecided and the UI must not assume one.
+- [ ] **Step 3:** Lead with duration, not cost. Two hours changes behaviour; eighteen
+  dollars does not.
+- [ ] **Step 4: Do not upload or read the CSV contents.** Row count only. The file never
+  leaves the browser in this build.
+- [ ] **Step 5: Commit**
+
+---
+
+### Task 11: Polish
+
+- [ ] Empty states: no leads found, run failed, run still indexing.
+- [ ] `prefers-reduced-motion`: disables auto-orbit, reduces ignition to a fade.
+- [ ] Error surface for `{type: 'error', fatal: true}`.
+- [ ] README in `web/` covering how to regenerate fixtures and run the replay.
+- [ ] Full suite green; commit.
+
+---
+
+## Known gaps, recorded rather than solved
+
+- **No `runs` table.** The exporter identifies a run by a `--since` timestamp window
+  because nothing else exists. The spine adds a real run id and the argument disappears.
+- **`fx`/`fy`/`fz` pass-through is unverified** — resolved in Task 4 Step 3.
+- **Whether `refresh()` rebuilds geometry is unverified** — resolved in Task 5 Step 3,
+  with a test attached because hover fires continuously.
+- **Interpolated `progress` events.** The pipeline does not record a timestamp per target,
+  so replay progress is smooth in a way the real run was not. Results are never
+  interpolated — only the pacing of the ticks between them.
+- **The bands are uncalibrated.** 19 predictions logged, no outcomes. "Very strong" is the
+  scorer's current opinion and nothing has yet checked it against a real introduction. The
+  ledger exists partly so a user can disagree with the number.
