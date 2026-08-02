@@ -250,6 +250,30 @@ ic        = 0.15
 # conservative direction — it loses precision rather than fabricating a relationship.
 unknown   = 1.0
 
+# Whether the two sat in the same place during the overlap.
+#
+# A recorded decision skipped co-location, partly on a measurement that has since gone stale:
+# "a live probe showed `experience[].location` arriving null". It does not — 98,780 of 141,540
+# positions in the cache carry one, 69.8%. And unlike the profile-level location, a POSITION's
+# location says where somebody sat at the time rather than where they live now.
+#
+# The rest of that note still stands, which is why this is a factor and not evidence. Remote
+# work makes a shared city a weak proxy, so co-location narrows the pool on an edge that
+# already exists; it never asserts a relationship by itself.
+#
+# What it buys, concretely: Salesforce has 88,719 people and nothing could distinguish an
+# account executive in San Francisco from a solution engineer in Dublin. Both scored as "at
+# Salesforce".
+#
+# `different_city` is a penalty rather than neutral because it is real evidence AGAINST
+# working together — but a mild one, since a distributed team is ordinary now and one person
+# may simply have moved. `unknown` is strictly neutral: 30% of positions say nothing, and
+# charging them for the provider's silence would be the same error as the unknown-size prior.
+[entity.location]
+same_city      = 1.35
+different_city = 0.55
+unknown        = 1.0
+
 [entity.recency]
 # Whole years since the later of the two affiliations ended.
 buckets = [

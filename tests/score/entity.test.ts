@@ -344,3 +344,51 @@ describe('investor reach — how far an investor relationship goes into a compan
     expect(plain.factors.investorReach).toBe(1);
   });
 });
+
+describe('co-location, and only within a shared employer', () => {
+  const at = (city: string | null, kind: EntityKind = 'company') => candidate({
+    entityKind: kind,
+    from: affiliation({ entityKind: kind, location: city === null ? null : { city, region: null, country: null } }),
+    to: affiliation({ entityKind: kind, location: city === null ? null : { city, region: null, country: null } }),
+  });
+
+  it('rewards the same city and penalises different ones', () => {
+    // Salesforce has 88,719 people, and nothing could distinguish an account executive in San
+    // Francisco from a solution engineer in Dublin — both scored simply as "at Salesforce".
+    const same = scoreEntity(at('dublin'), cfg).probability;
+    const diff = scoreEntity(candidate({
+      from: affiliation({ location: { city: 'san francisco', region: null, country: null } }),
+      to: affiliation({ location: { city: 'dublin', region: null, country: null } }),
+    }), cfg).probability;
+    expect(same).toBeGreaterThan(diff);
+  });
+
+  it('is neutral when either side is silent, never a penalty', () => {
+    // 30% of positions carry no location. Charging them for the provider's silence would
+    // repeat the unknown-size mistake.
+    expect(scoreEntity(at(null), cfg).factors.location).toBe(1);
+  });
+
+  it('does NOT fire on a school, where it would be circular', () => {
+    // Everyone at one campus is in one city, so the factor would hand a flat boost to every
+    // classmate pair for a fact the school already implies.
+    expect(scoreEntity(at('chennai', 'school'), cfg).factors.location).toBe(1);
+  });
+
+  it('does NOT fire on a cohort, which is distributed by construction', () => {
+    // A board or investor group convenes periodically and its members fly in. Two Flybridge
+    // partners in Boston and New York certainly know each other. When the factor was first
+    // applied to cohorts, all seven leads it pushed below the floor were investor hops.
+    const spread = scoreEntity(candidate({
+      entityKind: 'company_cohort',
+      from: affiliation({ entityKind: 'company_cohort', location: { city: 'boston', region: null, country: null } }),
+      to: affiliation({ entityKind: 'company_cohort', location: { city: 'new york', region: null, country: null } }),
+    }), cfg);
+    expect(spread.factors.location).toBe(1);
+  });
+
+  it('fires on a function slice, which is usually the edge that scores', () => {
+    expect(scoreEntity(at('dublin', 'company_function'), cfg).factors.location)
+      .toBeGreaterThan(1);
+  });
+});

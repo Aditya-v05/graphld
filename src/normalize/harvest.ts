@@ -16,6 +16,7 @@ import {
   type AliasMap,
 } from '../entities.js';
 import { canonicalSlug, personId } from '../identity.js';
+import { parseLocation } from './location.js';
 import { parseEndpoint, parseInterval, parseYearRange } from './dates.js';
 import { matchAccelerator, parseBatchLabel } from './accelerator.js';
 import { inferRoles, type RoleFacts } from './roles.js';
@@ -71,6 +72,8 @@ export interface HarvestAccessors {
 
   positions(o: Record<string, unknown>): unknown[];
   positionCompany(pos: Record<string, unknown>): string | null;
+  /** Where the person sat during THIS job — not their current residence. */
+  positionLocation(pos: Record<string, unknown>): string | null;
   positionCompanyDomain(pos: Record<string, unknown>): string | null;
   /** LinkedIn's own canonical slug for the employer, e.g. `"gates-foundation"` — more stable than the display name. */
   positionCompanySlug(pos: Record<string, unknown>): string | null;
@@ -126,6 +129,7 @@ export const defaultHarvestAccessors: HarvestAccessors = {
   positions: (o) => toArray(o['experience'] ?? o['positions'] ?? o['experiences']),
   positionCompany: (pos) =>
     asString(pos['companyName'] ?? pos['company'] ?? pos['organizationName'] ?? pos['companyTitle']),
+  positionLocation: (pos) => asString(pos['location'] ?? pos['locationName'] ?? pos['geoLocationName']),
   positionCompanyDomain: (pos) =>
     asString(pos['companyDomain'] ?? pos['companyWebsite'] ?? pos['companyUrl']),
   positionCompanySlug: (pos) =>
@@ -370,6 +374,11 @@ function buildAffiliations(
     const interval = parseInterval(acc.positionStart(pos), acc.positionEnd(pos));
     const roleRaw = acc.positionTitle(pos) ?? '';
     const roleFacts = facts[idx]!;
+    // Where they sat during THIS job, carried onto every affiliation derived from the
+    // position — the company, its function slice and any named unit. Putting it only on the
+    // company edge would have left the signal unable to fire where it matters: the function
+    // slice is the smaller entity and therefore usually the edge that scores.
+    const positionLoc = parseLocation(acc.positionLocation(pos));
 
     affiliations.push({
       entityId: companyId,
@@ -378,7 +387,9 @@ function buildAffiliations(
       roleRaw,
       function: roleFacts.function,
       seniority: roleFacts.seniority,
-      location: null,
+      // Where they SAT during this job. 69.8% of positions carry it (98,780 of 141,540),
+      // and unlike the profile-level location it describes the past rather than today.
+      location: positionLoc,
       sizeEst: null,
       sizeBasis: null,
       artifactKind: null,
@@ -405,7 +416,7 @@ function buildAffiliations(
         roleRaw,
         function: roleFacts.function,
         seniority: roleFacts.seniority,
-        location: null,
+        location: positionLoc,
         // Left null so unitsize derives it as a share of the parent headcount;
         // a share is only meaningful once the company's size is known.
         sizeEst: null,
@@ -429,7 +440,7 @@ function buildAffiliations(
         roleRaw: roleFacts.narrower.label,
         function: roleFacts.function,
         seniority: roleFacts.seniority,
-        location: null,
+        location: positionLoc,
         sizeEst: roleFacts.narrower.sizeHint,
         sizeBasis: roleFacts.narrower.sizeBasis,
         artifactKind: null,

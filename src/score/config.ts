@@ -105,6 +105,11 @@ const RawConfigSchema = z.object({
           far_apart: z.number().positive(),
         })
         .strict(),
+      location: z.object({
+        same_city: z.number().positive(),
+        different_city: z.number().positive(),
+        unknown: z.number().positive(),
+      }).strict(),
       investor_reach: z.object({
         soften_below: z.number().positive(),
         founder: z.number().positive(), cxo: z.number().positive(), vp: z.number().positive(),
@@ -211,6 +216,7 @@ export interface ScoringConfig {
       twoTiersApart: number;
       farApart: number;
     };
+    location: { same_city: number; different_city: number; unknown: number };
     investorReach: Record<Seniority | 'unknown', number> & { softenBelow: number };
     recency: BucketedFactor & { unknown: number };
   };
@@ -277,6 +283,7 @@ export function loadScoringConfig(path = 'config/scoring.toml'): ScoringConfig {
         twoTiersApart: raw.entity.seniority.two_tiers_apart,
         farApart: raw.entity.seniority.far_apart,
       },
+      location: { ...raw.entity.location },
       investorReach: {
         founder: raw.entity.investor_reach.founder,
         cxo: raw.entity.investor_reach.cxo,

@@ -5,6 +5,7 @@ import { seniorityTier } from '../types.js';
 import type { ScoringConfig } from './config.js';
 import { bucketFactor, functionRelation, gapFactor, labelFixesWindow } from './config.js';
 import { isInvestorRole } from '../normalize/roles.js';
+import { locationRelation } from '../normalize/location.js';
 
 /**
  * No adjustment. Used wherever a factor's design-table cell is genuinely
@@ -137,6 +138,29 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
     investorReach = small ? (tier + 1) / 2 : tier;
   }
 
+  // Where they sat — and ONLY within a shared employer.
+  //
+  // Co-location only counts where SITTING TOGETHER is the mechanism of interaction.
+  //
+  // For a school it is circular: everyone on one campus is in one city, so the factor would
+  // hand a flat boost to every classmate pair for a fact the school already implies.
+  //
+  // A `company_cohort` is excluded for the opposite reason, and the data made the case. A
+  // board or investor group is DISTRIBUTED BY CONSTRUCTION — it convenes periodically and its
+  // members fly in, so two Flybridge partners in Boston and New York certainly know each
+  // other and a different-city penalty is simply wrong. When the factor was first applied to
+  // cohorts, all seven leads it pushed below the floor were investor-cohort hops: precisely
+  // the population where physical distance says least.
+  //
+  // What remains is ordinary employment, where two people really can share an employer on
+  // different continents and never meet.
+  const COMPANY_KINDS = new Set(['company', 'company_unit', 'company_function']);
+  const locRel = COMPANY_KINDS.has(kind)
+    ? locationRelation(c.from.location?.city ?? null, c.to.location?.city ?? null)
+    : 'unknown';
+  const location = cfg.entity.location[locRel === 'same_city' ? 'same_city'
+    : locRel === 'different_city' ? 'different_city' : 'unknown'];
+
   const funcRel = functionRelation(c.from.function?.value ?? null, c.to.function?.value ?? null, cfg);
   const fn = cfg.entity.function[funcRel];
 
@@ -149,7 +173,7 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
 
   const intervalConfidence = selfDated ? 1 : c.overlap.confidence;
 
-  const raw = base * size * duration * gap * fn * seniority * recency * intervalConfidence * investorReach;
+  const raw = base * size * duration * gap * fn * seniority * recency * intervalConfidence * investorReach * location;
   const probability = Math.min(cfg.edgeClamp, raw);
 
   return {
@@ -157,7 +181,7 @@ export function scoreEntity(c: EntityCandidate, cfg: ScoringConfig): Edge {
     fromPersonId: c.fromPersonId,
     toPersonId: c.toPersonId,
     probability,
-    factors: { base, size, duration, gap, function: fn, seniority, recency, intervalConfidence, investorReach },
+    factors: { base, size, duration, gap, function: fn, seniority, recency, intervalConfidence, investorReach, location },
     evidence: {
       kind: 'entity',
       entityId: c.entityId,
