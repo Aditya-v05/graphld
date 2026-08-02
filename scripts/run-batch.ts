@@ -12,7 +12,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Entity, Person } from '../src/types.js';
+import type { Edge, Entity, Path, Person } from '../src/types.js';
 import { HarvestClient } from '../src/providers/harvest.js';
 import { DiskCache } from '../src/providers/cache.js';
 import { LlmClient } from '../src/providers/llm.js';
@@ -276,7 +276,7 @@ for (const [from, to] of requestedSlugMap(targetRaw)) index.addAlias(from, to);
 const names: NameLookup = new Map<string, string>();
 for (const p of [...internal, ...targets, ...fundIntermediates]) names.set(p.id, p.name);
 
-interface Hit { row: TargetRow; target: Person; score: number; championId: string; rendered: string }
+interface Hit { row: TargetRow; target: Person; score: number; championId: string; rendered: string; path: Path }
 const hits: Hit[] = [];
 
 /**
@@ -325,7 +325,7 @@ for (const row of sample) {
     if (champion === undefined) continue;
     hits.push({
       row, target, score: p.score, championId: champion,
-      rendered: renderPath(p, names),
+      rendered: renderPath(p, names), path: p,
     });
   }
 }
@@ -389,12 +389,108 @@ for (const [id, list] of [...byChampion.entries()].sort((a, b) => b[1].length - 
 writeFileSync(join(outDir, 'by-champion.md'), perChampion.join('\n'));
 
 // A machine-readable form, for deciding stage 2 against numbers rather than estimates.
-const csvOut = ['score,champion,target_name,target_title,target_company,target_headcount,target_url'];
-for (const h of hits.sort((a, b) => b.score - a.score)) {
-  const cell = (s: string): string => `"${s.replace(/"/g, '""')}"`;
+/**
+ * The full lead export: one row per reachable target, every hop and every factor.
+ *
+ * Written from the scored `Path` rather than by re-parsing the rendered markdown, so the
+ * numbers are the ones scoring actually used — the same `sizeEst` that fed the size bucket,
+ * not a value recovered from prose.
+ *
+ * `flags` carries the failure patterns that produced every bad top-ranked lead in this
+ * project's history: an unsized entity, a guessed-tiny one, no real overlap, or a shared
+ * employer so large the match means nothing. A blank flags column is the claim worth trusting.
+ */
+const urlById = new Map<string, string>();
+const roleById = new Map<string, string>();
+for (const p of [...internal, ...targets, ...fundIntermediates]) {
+  const u = p.linkedinUrlRaw ?? (p.linkedinSlug === null ? null : `https://www.linkedin.com/in/${p.linkedinSlug}`);
+  if (u !== null) urlById.set(p.id, u);
+  const cur = p.affiliations.find((a) => a.entityKind === 'company' && a.interval.end.kind === 'current');
+  if (cur !== undefined) roleById.set(p.id, `${cur.roleRaw} @ ${cur.entityNameRaw}`);
+}
+const band = (n: number): string =>
+  n >= 0.6 ? 'very strong' : n >= 0.4 ? 'strong' : n >= 0.25 ? 'medium' : 'weak';
+
+interface HopCols {
+  entity: string; kind: string; size: string; basis: string;
+  months: string; fromRole: string; toRole: string; note: string;
+}
+const hopCols = (e: Edge | undefined): HopCols => {
+  const blank: HopCols = { entity: '', kind: '', size: '', basis: '', months: '', fromRole: '', toRole: '', note: '' };
+  if (e === undefined) return blank;
+  const ev = e.evidence;
+  if (ev.kind === 'entity') {
+    return {
+      entity: ev.entityName, kind: ev.entityKind,
+      size: ev.sizeEst === null ? 'unknown' : String(ev.sizeEst),
+      basis: ev.sizeBasis ?? '',
+      months: ev.months > 0 ? String(ev.months) : `no overlap, ${ev.gapMonths}mo apart`,
+      fromRole: ev.fromRole, toRole: ev.toRole, note: '',
+    };
+  }
+  if (ev.kind === 'colleague') {
+    return { ...blank, entity: ev.entityName, kind: 'colleague', fromRole: ev.fromRole, toRole: ev.toRole };
+  }
+  if (ev.kind === 'artifact') {
+    return { ...blank, entity: ev.entityName, kind: `artifact:${ev.artifactKind}`, note: 'proof-grade, bypasses size' };
+  }
+  return { ...blank, kind: ev.kind };
+};
+
+const flagsFor = (h: Hit): string => {
+  const out: string[] = [];
+  for (const e of h.path.edges) {
+    const ev = e.evidence;
+    if (ev.kind !== 'entity') continue;
+    if (ev.sizeEst === null) out.push('size unknown');
+    else if (ev.sizeEst >= 20000) out.push(`huge shared entity (${ev.sizeEst})`);
+    else if (ev.sizeEst <= 60 && ev.sizeBasis === 'kind_prior') out.push(`guessed tiny entity (${ev.sizeEst})`);
+    // Two months, not six. An earlier threshold of six contradicted the duration curve
+    // itself: `[entity.duration]` scores a 6-month overlap at 0.95 — near-neutral — because
+    // half a year of standups makes two people colleagues. Flagging what the scorer treats as
+    // fine sent a good lead (3 months in a 170-person EY unit) to the suspect pile. Two
+    // months is where the curve still discounts (0.55), and where the value is usually a
+    // year-only measurement artifact rather than a real short stint.
+    if (ev.months === 0) out.push('never overlapped');
+    else if (ev.months <= 2) out.push(`very short overlap (${ev.months}mo)`);
+    if (ev.intervalConfidence < 0.6) out.push('low-confidence dates');
+  }
+  return [...new Set(out)].join('; ');
+};
+
+const cell = (s: string): string => `"${String(s).replace(/"/g, '""')}"`;
+const header = [
+  'rank', 'score', 'band', 'hops',
+  'champion', 'champion_url', 'champion_current_role',
+  'bridge', 'bridge_url', 'bridge_current_role',
+  'target', 'target_title', 'target_company', 'target_company_headcount', 'target_url',
+  'hop1_shared_entity', 'hop1_kind', 'hop1_size', 'hop1_size_basis', 'hop1_overlap', 'hop1_champion_role', 'hop1_other_role',
+  'hop2_shared_entity', 'hop2_kind', 'hop2_size', 'hop2_size_basis', 'hop2_overlap', 'hop2_bridge_role', 'hop2_target_role',
+  'flags', 'full_evidence',
+];
+const csvOut = [header.join(',')];
+const bestPerTarget = new Map<string, Hit>();
+for (const h of hits) {
+  const prev = bestPerTarget.get(h.row.linkedinUrl);
+  if (prev === undefined || h.score > prev.score) bestPerTarget.set(h.row.linkedinUrl, h);
+}
+let rank = 0;
+for (const h of [...bestPerTarget.values()].sort((a, b) => b.score - a.score)) {
+  rank += 1;
+  const hops = h.path.edges.length;
+  const bridgeId = hops > 1 ? h.path.edges[0]?.toPersonId ?? null : null;
+  const a = hopCols(h.path.edges[0]);
+  const b = hopCols(h.path.edges[1]);
   csvOut.push([
-    h.score.toFixed(4), cell(names.get(h.championId) ?? h.championId), cell(h.row.name),
-    cell(h.row.jobTitle), cell(h.row.company), String(h.row.headcount ?? ''), cell(h.row.linkedinUrl),
+    String(rank), h.score.toFixed(4), cell(band(h.score)), String(hops),
+    cell(names.get(h.championId) ?? ''), cell(urlById.get(h.championId) ?? ''), cell(roleById.get(h.championId) ?? ''),
+    cell(bridgeId === null ? '' : names.get(bridgeId) ?? ''),
+    cell(bridgeId === null ? '' : urlById.get(bridgeId) ?? ''),
+    cell(bridgeId === null ? '' : roleById.get(bridgeId) ?? ''),
+    cell(h.row.name), cell(h.row.jobTitle), cell(h.row.company), String(h.row.headcount ?? ''), cell(h.row.linkedinUrl),
+    cell(a.entity), cell(a.kind), cell(a.size), cell(a.basis), cell(a.months), cell(a.fromRole), cell(a.toRole),
+    cell(b.entity), cell(b.kind), cell(b.size), cell(b.basis), cell(b.months), cell(b.fromRole), cell(b.toRole),
+    cell(flagsFor(h)), cell(h.rendered.replace(/\s*\n\s*/g, ' | ')),
   ].join(','));
 }
 writeFileSync(join(outDir, 'paths.csv'), csvOut.join('\n'));
