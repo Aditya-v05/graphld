@@ -307,7 +307,16 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
               >
                 {paused ? '▶ play' : '❚❚ pause'}
               </button>
-              <button type="button" className="replay ghost" onClick={startReplay}>↻</button>
+              {run.found.size === 0 && sub.current?.canSkip?.() === true && (
+                <button
+                  type="button"
+                  className="replay ghost"
+                  onClick={() => sub.current?.skipToFirstFind?.()}
+                >
+                  ⏭ skip the fetch
+                </button>
+              )}
+              <button type="button" className="replay ghost" onClick={startReplay} aria-label="Restart">↻</button>
               <button type="button" className="replay ghost" onClick={exitReplay}>skip to end</button>
             </span>
           </>

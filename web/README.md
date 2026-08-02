@@ -12,8 +12,24 @@ npm install                 # from the repo root; this is a workspace
 npx vite --config web/vite.config.ts web
 ```
 
-Then open http://localhost:5273. Onboarding accepts anything; "open the finished run" in
-the corner skips straight to the results, which is how most people will actually arrive.
+Then open http://localhost:5273. Onboarding is prefilled from the loaded run and the
+estimate gate can use the run's own target list, so the whole flow is walkable without
+typing. "Open the finished run" in the corner skips straight to results, which is how most
+people will actually arrive.
+
+### Watching a run
+
+The replay **starts paused** — a run is something you watch, and something you watch needs
+a stop button. Transport lives in the top bar; space toggles playback.
+
+The recording is 41.3 real seconds mapped onto 35 on screen, and 38% of it is fetching,
+during which nothing can be found. **Skip the fetch** seeks past that: everything skipped is
+still delivered, so the clock and the scanned counter read what they would have read by
+waiting. It is a seek, not a speed-up — the alternative, compressing the fetch phase, would
+misrepresent where the run's time actually goes.
+
+Seeking is forward-only. Rewinding would mean un-igniting nodes, and the reducer is
+deliberately monotonic; `↻` restarts.
 
 ## Fixtures
 

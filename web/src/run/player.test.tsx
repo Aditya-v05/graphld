@@ -215,3 +215,88 @@ describe('transport', () => {
     expect(seen).toHaveLength(1);
   });
 });
+
+describe('seeking', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const recording: RunEvent[] = [
+    { t: 0, type: 'stage', stage: 'load_targets' },
+    { t: 100, type: 'progress', scanned: 50, total: 100 },
+    { t: 200, type: 'progress', scanned: 100, total: 100 },
+    { t: 300, type: 'stage', stage: 'scoring' },
+    { t: 400, type: 'path_found', leadId: 'l1' },
+    { t: 500, type: 'path_found', leadId: 'l2' },
+  ];
+
+  /**
+   * A seek must DELIVER what it passes over, not discard it. Skipping the wait must not
+   * skip the facts — otherwise the clock and the scanned counter would lie about the run.
+   */
+  it('delivers every event it skips over', () => {
+    const seen: RunEvent[] = [];
+    const h = replay(recording, (x) => seen.push(x), { speed: 1 });
+    h.seekTo(300);
+    expect(seen.map((e) => e.type)).toEqual(['stage', 'progress', 'progress', 'stage']);
+    const last = seen[seen.length - 1];
+    expect(last?.type === 'stage' && last.stage).toBe('scoring');
+  });
+
+  it('lands before the first find, so it ignites normally instead of in a burst', () => {
+    const seen: RunEvent[] = [];
+    const h = replay(recording, (x) => seen.push(x), { speed: 1 });
+    const at = h.firstAt('path_found');
+    expect(at).toBe(400);
+    h.seekTo(at! - 1);
+    expect(seen.filter((e) => e.type === 'path_found')).toHaveLength(0);
+    h.play();
+    vi.advanceTimersByTime(1);
+    expect(seen.filter((e) => e.type === 'path_found')).toHaveLength(1);
+  });
+
+  it('keeps the remaining timeline paced from where it landed', () => {
+    const seen: RunEvent[] = [];
+    const h = replay(recording, (x) => seen.push(x), { speed: 1, autoStart: true });
+    h.seekTo(399);
+    vi.advanceTimersByTime(1);
+    expect(seen.filter((e) => e.type === 'path_found')).toHaveLength(1);
+    vi.advanceTimersByTime(99);
+    expect(seen.filter((e) => e.type === 'path_found')).toHaveLength(1);
+    vi.advanceTimersByTime(2);
+    expect(seen.filter((e) => e.type === 'path_found')).toHaveLength(2);
+  });
+
+  it('stays paused if it was paused', () => {
+    const seen: RunEvent[] = [];
+    const h = replay(recording, (x) => seen.push(x), { speed: 1 });
+    h.seekTo(300);
+    expect(h.isPaused()).toBe(true);
+    vi.advanceTimersByTime(10_000);
+    expect(seen.filter((e) => e.type === 'path_found')).toHaveLength(0);
+  });
+
+  /** Rewinding would mean un-igniting nodes; the reducer is monotonic. Restart instead. */
+  it('refuses to go backwards', () => {
+    const seen: RunEvent[] = [];
+    const h = replay(recording, (x) => seen.push(x), { speed: 1 });
+    h.seekTo(300);
+    const after = seen.length;
+    h.seekTo(100);
+    expect(seen).toHaveLength(after);
+  });
+
+  it('finishes cleanly when seeking past the end', () => {
+    const done = vi.fn();
+    const seen: RunEvent[] = [];
+    const h = replay(recording, (x) => seen.push(x), { speed: 1, onDone: done });
+    h.seekTo(99_999);
+    expect(seen).toHaveLength(recording.length);
+    expect(done).toHaveBeenCalledOnce();
+    expect(h.isFinished()).toBe(true);
+  });
+
+  it('reports null for a kind the recording does not contain', () => {
+    const h = replay(recording, () => {}, { speed: 1 });
+    expect(h.firstAt('cost')).toBeNull();
+  });
+});

@@ -9,8 +9,15 @@ import { parseEventLines, replay, type ReplayHandle } from '../run/player.js';
 export class FixtureApi implements GraphldApi {
   private cached: GraphPayload | null = null;
 
-  /** How long a replay should take on screen, whatever the run's real duration was. */
-  constructor(private readonly replaySeconds = 45) {}
+  /**
+   * How long a replay should take on screen, whatever the run's real duration was.
+   *
+   * 35 rather than 45: the recording is 38% fetching, so a longer target spends longer on a
+   * phase where nothing can be found. Much below about 20 and the finds stop reading as
+   * individual events and turn into a shimmer, so this is the middle of a real range rather
+   * than a number picked for neatness. `skipToFirstFind` handles the wait properly.
+   */
+  constructor(private readonly replaySeconds = 35) {}
 
   async getGraph(_runId: string): Promise<GraphPayload> {
     if (this.cached !== null) return this.cached;
@@ -88,6 +95,19 @@ export class FixtureApi implements GraphldApi {
         handle.toggle();
       },
       isPaused: () => handle?.isPaused() ?? !wantedPlaying,
+      canSkip: () => {
+        if (handle === null) return false;
+        const at = handle.firstAt('path_found');
+        return at !== null && at > 0;
+      },
+      skipToFirstFind: () => {
+        if (handle === null) return;
+        const at = handle.firstAt('path_found');
+        // Land just BEFORE the first find, so it ignites normally rather than arriving in a
+        // burst with everything the seek passed over.
+        if (at !== null) handle.seekTo(Math.max(0, at - 1));
+        handle.play();
+      },
     };
   }
 }

@@ -42,6 +42,17 @@ export interface RunSubscription {
   pause?(): void;
   toggle?(): void;
   isPaused?(): boolean;
+  /**
+   * Jump the playhead to just before the first path is found, skipping the fetch phase.
+   *
+   * Replay-only, and a seek rather than a speed-up: everything skipped is still delivered,
+   * so the clock and the scanned counter read what they would have read by waiting. On the
+   * real run 38% of the time is fetching, during which nothing CAN be found — worth being
+   * able to move past without pretending it did not happen.
+   */
+  skipToFirstFind?(): void;
+  /** Whether there is anything to skip to. */
+  canSkip?(): boolean;
 }
 
 export interface GraphldApi {

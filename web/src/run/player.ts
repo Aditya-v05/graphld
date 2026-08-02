@@ -52,6 +52,22 @@ export interface ReplayHandle {
   isFinished(): boolean;
   /** 0..1 through the recording. */
   progress(): number;
+  /**
+   * Move the playhead forward, delivering everything skipped over.
+   *
+   * A seek, not a speed-up. Every event between here and there is still delivered, so the
+   * reducer lands in exactly the state it would have reached by waiting — the clock, the
+   * scanned count and the stage all read the truth about the run. What the viewer skips is
+   * their own waiting, which is the same thing fast-forwarding a video does.
+   *
+   * Forward only. Rewinding would mean un-igniting nodes, and the reducer is deliberately
+   * monotonic — restarting is the honest way back.
+   */
+  seekTo(scaledMs: number): void;
+  /** Scaled position of the first event of a kind, or null if the recording has none. */
+  firstAt(type: RunEvent['type']): number | null;
+  /** Total scaled length. */
+  duration(): number;
 }
 
 interface Instant {
@@ -118,6 +134,31 @@ export function replay(
   }
 
   const handle: ReplayHandle = {
+    seekTo(scaledMs: number): void {
+      if (stopped || scaledMs <= consumed) return;
+      const wasPlaying = !paused;
+      clear();
+      // Deliver, rather than discard. Skipping the wait must not skip the facts.
+      while (cursor < instants.length && (instants[cursor] as Instant).at <= scaledMs) {
+        const inst = instants[cursor] as Instant;
+        consumed = inst.at;
+        cursor += 1;
+        for (const e of inst.events) onEvent(e);
+      }
+      consumed = Math.max(consumed, scaledMs);
+      if (cursor >= instants.length) { opts.onDone?.(); return; }
+      if (wasPlaying) schedule();
+    },
+
+    firstAt(type: RunEvent['type']): number | null {
+      for (const inst of instants) {
+        if (inst.events.some((e) => e.type === type)) return inst.at;
+      }
+      return null;
+    },
+
+    duration: () => total,
+
     play(): void {
       if (stopped || !paused || cursor >= instants.length) return;
       paused = false;
