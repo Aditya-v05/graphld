@@ -704,3 +704,38 @@ export async function normalizeHarvestProfile(raw: unknown, opts: NormalizeOpts)
   const { people } = await normalizeHarvestProfiles([raw], opts);
   return people[0]!;
 }
+
+
+/**
+ * What we ASKED for, mapped to what came back.
+ *
+ * A LinkedIn vanity url can be changed, and the old one redirects to the new one. The
+ * scraper follows the redirect and returns the CURRENT slug, so a caller holding the old url
+ * cannot tie the record back to the row it came from. Measured on a 4,426-row list: requested
+ * `gautam-vyavaharkar-b0505416` came back as `gautam-vyavaharkar`, requested
+ * `kenil-paul-aa95282` came back as `kenilpaul`. Those targets were paid for, scraped,
+ * normalised, and then silently dropped from every count downstream.
+ *
+ * The provider echoes the original request in `originalQuery.query`, which makes this exactly
+ * recoverable rather than a guess. Keys and values are canonical slugs.
+ */
+export function requestedSlugMap(raws: unknown[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const raw of raws) {
+    if (raw === null || typeof raw !== 'object') continue;
+    const o = raw as Record<string, unknown>;
+    const oq = o['originalQuery'];
+    const requested = oq !== null && typeof oq === 'object'
+      ? (oq as Record<string, unknown>)['query']
+      : undefined;
+    if (typeof requested !== 'string') continue;
+    const from = canonicalSlug(requested);
+    const to = canonicalSlug(
+      typeof o['linkedinUrl'] === 'string' ? o['linkedinUrl']
+        : typeof o['publicIdentifier'] === 'string' ? `https://www.linkedin.com/in/${o['publicIdentifier']}` : null,
+    );
+    if (from === null || to === null || from === to) continue;
+    out.set(from, to);
+  }
+  return out;
+}

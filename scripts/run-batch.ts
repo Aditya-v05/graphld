@@ -17,7 +17,7 @@ import { HarvestClient } from '../src/providers/harvest.js';
 import { DiskCache } from '../src/providers/cache.js';
 import { LlmClient } from '../src/providers/llm.js';
 import { chunk, mapLimit } from '../src/providers/pool.js';
-import { normalizeHarvestProfiles } from '../src/normalize/harvest.js';
+import { normalizeHarvestProfiles, requestedSlugMap } from '../src/normalize/harvest.js';
 import {
   applyApolloCounts, canonicalizeCompanyIds, companyCanonicalIds, companyEntities,
   companyUrlEntities, withCompanyUrls,
@@ -32,6 +32,7 @@ import { renderPath, type NameLookup } from '../src/path/render.js';
 import { loadEntities, loadPeople } from '../src/store/people.js';
 import { openDb } from '../src/store/db.js';
 import { loadAliases, normalizeEntityName, parentOf } from '../src/entities.js';
+import { canonicalSlug } from '../src/identity.js';
 import { loadAppConfig, requireEnv } from '../src/config.js';
 import { loadScoringConfig } from '../src/score/config.js';
 import { readTargets, sampleAcrossCompanies, type TargetRow } from '../src/pipeline/targets-csv.js';
@@ -263,6 +264,12 @@ const fundIntermediates = fundPeople.length === 0 ? [] : applyHistoricalRatios(e
 ), historicalRatios);
 if (fundIntermediates.length > 0) lap(`scoring with ${fundIntermediates.length} fund intermediate(s)`);
 
+// A LinkedIn vanity url can be renamed, and the scraper follows the redirect and returns the
+// CURRENT slug — so a row holding the old url cannot find its own record. The provider echoes
+// the original request, which makes this exactly recoverable.
+const renamed = requestedSlugMap(targetRaw);
+if (renamed.size > 0) lap(`${renamed.size} target(s) have renamed their LinkedIn url since this list was built`);
+
 const bySlug = new Map(targets.map((p) => [p.linkedinSlug, p] as const));
 const names: NameLookup = new Map<string, string>();
 for (const p of [...internal, ...targets, ...fundIntermediates]) names.set(p.id, p.name);
@@ -288,8 +295,17 @@ const accounting = {
 let scored = 0;
 
 for (const row of sample) {
-  const slug = row.linkedinUrl.toLowerCase().replace(/\/+$/, '').split('/').pop() ?? '';
-  const target = bySlug.get(slug) ?? targets.find((p) => p.linkedinUrlRaw === row.linkedinUrl);
+  // `canonicalSlug`, not a hand-rolled split. The naive version left percent-encoding in
+  // place while the scraper returns the decoded slug, so every profile with a non-ASCII name
+  // silently failed to match: "grzegorz-m%c4%85czka" against "grzegorz-mączka",
+  // "darcy-cot%c3%a9" against "darcy-coté". 59 of 4,426 rows — Polish, Portuguese, French,
+  // Hungarian and Ukrainian names, plus one emoji — dropped out of scoring entirely and were
+  // reported only as an unexplained "unmatched" count.
+  const slug = canonicalSlug(row.linkedinUrl);
+  const target = (slug === null ? undefined : bySlug.get(slug))
+    // The person renamed their profile; follow the provider's own echo of what we asked for.
+    ?? (slug === null ? undefined : bySlug.get(renamed.get(slug) ?? ''))
+    ?? targets.find((p) => p.linkedinUrlRaw === row.linkedinUrl);
   if (target === undefined) { accounting.unmatched.push(row.linkedinUrl); continue; }
   scored += 1;
 
@@ -324,6 +340,10 @@ for (const row of sample) {
 
 const near = accounting.belowFloor.filter((b) => b.best >= app.displayFloor / 2).length;
 lap(`scored ${scored} of ${sample.length} sampled (${accounting.unmatched.length} unmatched, ${targetNorm.skipped} provider failures)`);
+// An unmatched row is a target we PAID to fetch and then failed to tie back to its CSV
+// entry, so it is silently absent from every count that follows. Naming a few makes the
+// cause diagnosable instead of a mystery number.
+for (const u of accounting.unmatched.slice(0, 6)) lap(`    unmatched: ${u}`);
 lap(`  reachable above floor : ${accounting.reachable}`);
 lap(`  shared something, but below the ${app.displayFloor} floor : ${accounting.belowFloor.length} (${near} of them at least half the floor)`);
 lap(`  no shared entity with anyone on our side : ${accounting.noOverlap.length}  <- only a BRIDGE reaches these`);
