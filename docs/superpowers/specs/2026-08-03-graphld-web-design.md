@@ -59,7 +59,9 @@ The purity guard is unaffected. It forbids providers, `fetch`, `env` and `Date` 
 `src/match`, `src/score` and `src/path`; `web/` never enters that import graph. The guard's
 file globs must not be widened to include `web/`, which legitimately uses all four.
 
-**Dependencies:** `vite`, `react`, `react-dom`, `three`, `d3-force-3d`, `zustand`. No CSS
+**Dependencies:** `vite`, `react`, `react-dom`, `3d-force-graph`, `three`, `zustand`.
+`3d-force-graph` bundles `d3-force-3d`; `three` is still a direct dependency because the
+dust cloud and the bloom pass are built against it. No CSS
 framework — the surface is roughly eight components with a bespoke dark glass treatment,
 and plain CSS with custom properties is less friction than configuring a utility framework
 to produce it.
@@ -197,37 +199,66 @@ test that `graph.json` contains no identity for any unreachable target.
 
 ## Rendering
 
-**Hand-rolled three.js, not react-force-graph.** The ignition choreography animates points
-from a dust shell into graph positions over a shared vertex buffer, and react-force-graph's
-node-as-mesh model fights both that and a 4,400-point cloud. The control needed here is
-lower level than the wrapper exposes.
+**`3d-force-graph` (vasturiano), vanilla, mounted into a ref'd div.**
 
-- **Dust** — one `THREE.Points` with a `BufferGeometry` of ~4,400 vertices and a shader
-  driving per-vertex twinkle and per-vertex ignition state.
-- **Nodes** — ~200 instanced sprites, sized by kind, additively blended for the glow.
-- **Links** — a single `LineSegments`, alpha by endpoint depth.
+An earlier draft of this spec said hand-roll it, on the grounds that ignition and a
+4,400-point dust cloud would fight a node-as-mesh model. That was wrong. The library
+exposes `scene()`, `camera()`, `renderer()`, `controls()` and `postProcessingComposer()`,
+so the dust is never a graph node at all — it is a raw `THREE.Points` added to the same
+scene, and the graph engine neither knows nor cares. `nodePositionUpdate()` is a per-frame
+position hook, which is exactly the ignition animation.
+
+What hand-rolling would actually have cost was understated: raycasting and picking, damped
+orbit controls, camera transitions with easing, the bloom composer, DPI and resize
+handling, and link geometry. All fiddly, all already solved.
+
+Vanilla rather than `react-force-graph-3d`, because React must not own the render loop and
+mounting the vanilla build into a `useEffect` gives tighter control over when the graph is
+touched at all.
+
+- **Dust** — one `THREE.Points` with a `BufferGeometry` of ~4,330 vertices, added directly
+  to `scene()`, with a shader driving per-vertex twinkle and ignition state.
+- **Nodes** — `nodeThreeObject()`, ~200 sprites sized by kind.
+- **Glow** — `UnrealBloomPass` on `postProcessingComposer()`.
+- **Links** — the library's own geometry.
+
+Two things to verify during build rather than assume:
+
+1. **Whether `fx`/`fy`/`fz` pass through to d3-force-3d.** The README does not document
+   them. It does not matter much — `cooldownTicks(0)` plus `nodePositionUpdate()` gives
+   full position control either way — but the simpler path should be checked first.
+2. **Whether dimming via colour accessors plus `refresh()` rebuilds geometry.** Dimming
+   fires on every hover, so if `refresh()` is expensive, mutate the materials directly
+   instead and never call it on hover.
 
 ### Layout is computed once and then frozen
 
 A live force simulation would jiggle for two hours as nodes arrive. Unwatchable, and it
 makes ignition impossible because a node's destination keeps moving.
 
-Instead: when `index_roster` completes, run `d3-force-3d` to convergence over **entities and
-champions only** — a set that is fully known at that moment and never grows. Pin those
-positions permanently. Every target is then placed deterministically in a shell around its
-own entity, at a slot derived from its index. Nothing ever re-lays-out, so a target can
-ignite and fly to a position that was decided before it was found.
+Instead: when `index_roster` completes, let the simulation settle over **entities and
+champions only** — a set that is fully known at that moment and never grows — using
+`warmupTicks(n)` to converge without rendering, then `cooldownTicks(0)` to stop it dead.
+Every target is then placed deterministically in a shell around its own entity, at a slot
+derived from its index, and added with its coordinates already final. Nothing ever
+re-lays-out, so a target can ignite and fly to a position that was decided before it was
+found.
 
-Initial positions for the force pass are assigned by phyllotaxis over node index rather
-than randomly, so the same `graph.json` always produces the same constellation. A layout
-that reshuffles between reloads would make the graph unrecognisable to a returning user.
+Initial positions for the warmup are assigned by phyllotaxis over node index rather than
+left to the library's randomised seeding, so the same `graph.json` always produces the same
+constellation. A layout that reshuffles between reloads would make the graph unrecognisable
+to a returning user — determinism has to come from the seed we supply, since the simulation
+itself offers no guarantee.
 
 ### The React boundary
 
-three.js owns the `requestAnimationFrame` loop and reads positions from a mutable store
-outside React. React re-renders only on discrete state changes: `hoveredId`, `pinnedId`,
-filter state, run stage. Node positions must never enter React state — that path drops the
-frame rate by an order of magnitude and is the single most likely way to ruin this build.
+`3d-force-graph` owns the `requestAnimationFrame` loop, mounted once into a ref'd div and
+never re-created. It reads from a mutable store outside React. React re-renders only on
+discrete state changes: `hoveredId`, `pinnedId`, filter state, run stage.
+
+Node positions must never enter React state, and the graph instance must never be a
+dependency of a `useEffect` that could tear it down. That path drops the frame rate by an
+order of magnitude and is the single most likely way to ruin this build.
 
 ## The four screens
 
@@ -296,9 +327,14 @@ the animation loop.
   for any unreachable target. Mirrors the existing assertion in `targets-csv.test.ts`.
 - **Reducer** — pure `(RunState, RunEvent) => RunState`, tested exhaustively including
   out-of-order and duplicate events, since a reconnecting `EventSource` will replay.
-- **Layout** — determinism: the same `graph.json` twice produces identical positions.
+- **Layout** — determinism: the same `graph.json` twice produces identical positions. This
+  is a real risk rather than a formality, because the guarantee comes from the phyllotaxis
+  seed we supply and not from the simulation.
 - **Renderer** — smoke only. Mounts, runs ten frames, disposes without leaking a context.
   No pixel comparison tests.
+- **Performance** — an assertion that hover does not trigger a geometry rebuild, however
+  that ends up being implemented. Hover fires continuously; a rebuild there is the
+  difference between 60fps and unusable.
 
 ## Build order
 
