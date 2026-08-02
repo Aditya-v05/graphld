@@ -1,0 +1,59 @@
+/*
+ * Parchment. A warm paper ground, not a recoloured dark theme.
+ *
+ * Glow is additive and additive blending only reads against darkness — on paper a halo
+ * lightens the ground toward white and the thing loses contrast exactly where it was meant
+ * to gain it. So there is no bloom anywhere, depth reads as opacity and size, and every
+ * line is darker than the ground rather than brighter.
+ */
+:root {
+  --paper: #f3ebd9;
+  --paper-2: #ede3ce;
+  --panel: #faf5ea;
+  --edge: #d6c7a8;
+  --edge-2: #c4b292;
+  --ink: #3e3527;
+  --ink-2: #6e6252;
+  --ink-3: #9a8d77;
+
+  --sage: #5f8c7d;
+  --lilac: #93809f;
+  --taupe: #a89675;
+  --terra: #c97f4e;
+  --sand: #cfc0a0;
+
+  --band-very-strong: #3f7a68;
+  --band-strong: #7b9455;
+  --band-medium: #bc8e3e;
+  --band-weak: #9a8d77;
+  --flag: #b45e33;
+
+  --mono: ui-monospace, Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body, #root { height: 100%; }
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: ui-sans-serif, -apple-system, 'Segoe UI', Inter, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+/* One fixed div, no asset. Stops a large flat cream field reading as an unstyled page. */
+.grain {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  opacity: 0.5;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='4'/><feColorMatrix type='saturate' values='0'/></filter><rect width='180' height='180' filter='url(%23n)' opacity='.28'/></svg>");
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

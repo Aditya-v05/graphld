@@ -195,14 +195,14 @@ git commit -m "Give the score bands one home before adding a third reader"
 **Interfaces produced:** `GraphPayload`, `GraphNode`, `GraphLink`, `Lead`, `RunEvent`,
 `RunStage` — all from `src/web/payload.ts`, imported by both the exporter and `web/`.
 
-- [ ] **Step 1: Declare the workspace**
+- [x] **Step 1: Declare the workspace**
 
 ```json
 // package.json — add at top level
 "workspaces": [".", "web"],
 ```
 
-- [ ] **Step 2: Scaffold web/**
+- [x] **Step 2: Scaffold web/**
 
 ```bash
 npm create vite@latest web -- --template react-ts
@@ -213,7 +213,7 @@ Then in `web/package.json` set `"name": "@graphld/web"`, and add:
 `"exactOptionalPropertyTypes": true`, and add a path alias so `@core/*` resolves to
 `../src/*`.
 
-- [ ] **Step 3: Write the payload types**
+- [x] **Step 3: Write the payload types**
 
 `src/web/payload.ts` — transcribe the full contract from the spec's "The data contract"
 section verbatim: `RunStage`, `GraphPayload`, `GraphNode`, `GraphLink` (note `leadIds` is
@@ -223,7 +223,7 @@ an **array**), `Lead`, `RunEvent`. Import `Edge`, `EntityKind`, `SizeBasis` from
 This file lives under `src/` rather than `web/` so the eventual server can import it
 without depending on the frontend workspace.
 
-- [ ] **Step 4: Write the failing exporter test**
+- [x] **Step 4: Write the failing exporter test**
 
 ```ts
 // tests/web/payload.test.ts
@@ -267,7 +267,7 @@ describe('buildGraphPayload', () => {
 });
 ```
 
-- [ ] **Step 5: Run it, watch it fail, then implement `buildGraphPayload`**
+- [x] **Step 5: Run it, watch it fail, then implement `buildGraphPayload`**
 
 Pure function, no DB access — it takes already-loaded people, entities, prediction rows,
 band thresholds and run metadata, and returns a `GraphPayload`. Keeping it pure is what
@@ -277,7 +277,7 @@ Node ids: people as `p:${canonicalSlug(url)}`, entities as `e:${entityId}`. Buil
 by walking each lead's edges and accumulating `leadIds` into a `Map` keyed by
 `${source}|${target}`, so a shared champion→entity link collects both leads.
 
-- [ ] **Step 6: Write the CLI wrapper**
+- [x] **Step 6: Write the CLI wrapper**
 
 `scripts/export-web-fixtures.ts` — opens the DB, loads people and entities, selects
 `predictions WHERE created_at >= :since`, calls `buildGraphPayload`, writes
@@ -286,13 +286,34 @@ by walking each lead's edges and accumulating `leadIds` into a `Map` keyed by
 `--since <iso>` is required. There is no `runs` table yet, so a run is identified by its
 timestamp window; the spine adds a real run id and this argument goes away.
 
-- [ ] **Step 7: Generate against the real Blitzy run and eyeball it**
+- [x] **Step 7: Generate against the real Blitzy run and eyeball it**
 
 Expect `reachable: 75`, `dustCount: 4330`, and 2 / 9 / 8 / 56 across the bands.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
----
+**Deviations from plan, as built:**
+- **`run-batch.ts` never logged predictions.** Found while looking for the Blitzy run's
+  data: `blitzy2.db` holds 6,729 cached people and *zero* predictions. `lookup` has logged
+  since the store was built; the batch driver never did, so the largest run to date wrote a
+  CSV and discarded every `Edge`. The 19 rows that make pair grading unmeasurable are all
+  single-target CLI lookups. Logging added to `run-batch.ts`; a CSV is not a substitute,
+  because it flattens hops into columns and drops `factors` entirely.
+- **Consequence: the 75 Blitzy leads cannot be exported without re-running the scorer.**
+  The 834MB disk cache means a re-run is compute-only rather than paid, but the original
+  `--sample`/`--seed` are unknown and guessing them spends Apify budget on a wrong answer.
+  Fixtures are generated from the 19 real CLI predictions in `data/graphld.db` instead — 5
+  leads, 3 reachable targets, real `factors`, one link genuinely shared by two leads. Enough
+  to build Tasks 3-7 against; swap the file when the Blitzy run is regenerated.
+- **Scaffolded `web/` by hand** rather than `npm create vite`, which prompts. Same output,
+  no interactivity. Installed `3d-force-graph` 1.80.0, `three` 0.169.0, react 18.3.1.
+- **`workspaces` is `["web"]`, not `[".", "web"]`** — npm rejects `"."` as a workspace.
+- **`buildGraphPayload` takes prediction-shaped input** (`LeadInput`), not `Path[]`, since
+  `predictions` is the source and already stores champion/via/target separately.
+- The test fixture initially modelled the shared-link case wrong — two leads from
+  *different* champions share the entity NODE but no LINK. The test rejected it correctly.
+  One champion reaching two targets through one entity is the real case, and it mirrors
+  Neeraj Deshmukh → Cognizant → {Srinivas Putlam, Bikram Mishra}.
 
 ### Task 3: The static constellation
 

@@ -31,6 +31,7 @@ import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
 import { loadEntities, loadPeople } from '../src/store/people.js';
 import { openDb } from '../src/store/db.js';
+import { logPrediction, predictionRowsFor } from '../src/store/predictions.js';
 import { loadAliases, normalizeEntityName, parentOf } from '../src/entities.js';
 import { PersonIndex } from '../src/person-index.js';
 import { loadAppConfig, requireEnv } from '../src/config.js';
@@ -494,6 +495,40 @@ for (const h of [...bestPerTarget.values()].sort((a, b) => b.score - a.score)) {
   ].join(','));
 }
 writeFileSync(join(outDir, 'paths.csv'), csvOut.join('\n'));
+
+/**
+ * Log every path to the predictions table.
+ *
+ * This was missing, and the omission was expensive in a way that only showed up much
+ * later. `lookup` has logged predictions since the store was built; the batch driver never
+ * did — so the largest run to date, 4,405 targets and 75 paths, wrote a CSV and threw away
+ * every Edge. The prediction table exists precisely so a prediction can be joined against
+ * an outcome once outcomes exist, and the run that most needed grading left 19 rows in the
+ * log, all of them from single-target CLI lookups.
+ *
+ * A CSV is not a substitute. It flattens each hop into columns and drops `factors`
+ * entirely, so a logged row can be re-examined against a changed model and a CSV row
+ * cannot.
+ */
+{
+  const createdAt = new Date().toISOString();
+  let logged = 0;
+  for (const h of bestPerTarget.values()) {
+    const cur = h.target.affiliations.find(
+      (a) => a.entityKind === 'company' && a.interval.end.kind === 'current',
+    );
+    for (const row of predictionRowsFor([h.path], {
+      createdAt,
+      configVersion: cfg.version,
+      targetPersonId: h.target.id,
+      targetEntityId: cur?.entityId ?? '',
+    })) {
+      logPrediction(db, row);
+      logged += 1;
+    }
+  }
+  lap(`logged ${logged} prediction(s) at config version ${cfg.version}`);
+}
 
 // The targets that only a BRIDGE can reach, as stage 2's input. Written as a CSV rather
 // than a count because stage 2 has to act on them one by one, and because it lets the

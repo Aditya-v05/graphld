@@ -3,8 +3,12 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=24" },
-  "bin": { "graphld": "./dist/cli/main.js" },
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "graphld": "./dist/cli/main.js"
+  },
   "scripts": {
     "build": "tsc",
     "dev": "tsx src/cli/main.ts",
@@ -23,5 +27,8 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
-  }
+  },
+  "workspaces": [
+    "web"
+  ]
 }
