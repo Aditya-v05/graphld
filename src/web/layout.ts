@@ -188,3 +188,34 @@ export function computeLayout(
 function finite(v: number | undefined): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
 }
+
+/**
+ * Where the cold dust sits: one point per target that no path reached.
+ *
+ * A shell outside the constellation, so the reachable core reads as the centre of something
+ * larger. Deterministic like everything else here — the same run must produce the same sky
+ * on every reload.
+ *
+ * These are positions only. The dust carries no identity by design: an unclickable particle
+ * renders the same whether or not it knows whose name it stands for, and shipping 4,351
+ * people's names to a browser to draw grey specks would be a payload and a privacy cost for
+ * no functional gain. See `GraphPayload.dustCount`.
+ */
+export function dustPositions(
+  count: number,
+  innerRadius = 240,
+  outerRadius = 430,
+): Float32Array {
+  const out = new Float32Array(Math.max(0, count) * 3);
+  for (let i = 0; i < count; i += 1) {
+    // A second irrational stride so radius does not correlate with the angular spiral,
+    // which would band the shell into visible rings.
+    const t = ((i * 0.7548776662466927) % 1);
+    const radius = innerRadius + (outerRadius - innerRadius) * t;
+    const p = spherePoint(i, count, radius);
+    out[i * 3] = p.x;
+    out[i * 3 + 1] = p.y;
+    out[i * 3 + 2] = p.z;
+  }
+  return out;
+}

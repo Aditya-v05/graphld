@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GraphPayload } from '@core/web/payload.js';
 import { visibleLeadIds } from '@core/web/graph-data.js';
 import { activeLeadFor, emphasisFor } from '@core/web/highlight.js';
+import { INITIAL_RUN_STATE, progressFraction, reduce, type RunState } from '@core/web/run-state.js';
 import { FixtureApi } from './api/fixtureApi.js';
 import { Constellation } from './graph/Constellation.js';
 import { LeadList } from './ui/LeadList.js';
@@ -55,6 +56,8 @@ function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
   const host = useRef<HTMLDivElement>(null);
   const graph = useRef<Constellation | null>(null);
   const [ready, setReady] = useState(false);
+  const [run, setRun] = useState<RunState | null>(null);
+  const stopReplay = useRef<(() => void) | null>(null);
 
   const hoveredNodeId = useUi((s) => s.hoveredNodeId);
   const hoveredLeadId = useUi((s) => s.hoveredLeadId);
@@ -113,6 +116,37 @@ function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
     c.frameNodes(c.model.nodesByLead.get(pinnedLeadId) ?? new Set());
   }, [pinnedLeadId]);
 
+  /**
+   * Replay the recorded run.
+   *
+   * The events arrive through the same `subscribe` a live backend will implement, and are
+   * folded by the same reducer. Only `justFound` drives the graph — the reducer already
+   * guarantees a lead is announced once, so a duplicate event cannot re-fire an ignition.
+   */
+  const startReplay = (): void => {
+    const c = graph.current;
+    if (c === null) return;
+    stopReplay.current?.();
+    pin(null);
+
+    const targetByLead = new Map(payload.leads.map((l) => [l.id, l.targetId]));
+    let state = INITIAL_RUN_STATE;
+    setRun(state);
+    c.startLiveRun();
+
+    stopReplay.current = api.subscribe(payload.run.id, (e) => {
+      state = reduce(state, e);
+      setRun(state);
+      for (const leadId of state.justFound) {
+        const targetId = targetByLead.get(leadId);
+        if (targetId !== undefined) c.revealLead(leadId, targetId);
+      }
+      if (state.stage === 'complete' || state.stage === 'failed') c.finishRun();
+    });
+  };
+
+  useEffect(() => () => { stopReplay.current?.(); }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') pin(null); };
     window.addEventListener('keydown', onKey);
@@ -123,7 +157,7 @@ function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
     ? pinnedLeadId
     : activeLeadFor(graph.current.model, rankByLead, input);
 
-  const { run } = payload;
+  const meta = payload.run;
 
   return (
     <>
@@ -132,12 +166,20 @@ function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
       <header className="topbar">
         <strong className="logo">GRAPHLD</strong>
         <span className="sep">/</span>
-        <strong className="org">{run.orgName}</strong>
+        <strong className="org">{meta.orgName}</strong>
         <span className="sep">·</span>
-        <span>{run.targetsTotal.toLocaleString()} targets</span>
-        <span className="stat">
-          {run.reachable} reachable · {visibleLeads.size} shown · {payload.dustCount.toLocaleString()} dust
-        </span>
+        <span>{meta.targetsTotal.toLocaleString()} targets</span>
+        {run === null ? (
+          <>
+            <span className="stat">
+              {meta.reachable} reachable · {visibleLeads.size} shown ·{' '}
+              {payload.dustCount.toLocaleString()} dust
+            </span>
+            <button type="button" className="replay" onClick={startReplay}>▶ replay run</button>
+          </>
+        ) : (
+          <RunHud state={run} />
+        )}
       </header>
 
       <LeadList
@@ -170,5 +212,42 @@ function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
         );
       })()}
     </>
+  );
+}
+
+/**
+ * The live HUD.
+ *
+ * Real-scale numbers on a compressed clock: `elapsedMs` is the recording's own timeline, so
+ * a 72-second replay still reports the two hours the run actually took. Shortening that
+ * would misrepresent the thing the estimate screen warns about.
+ */
+function RunHud({ state }: { state: RunState }): JSX.Element {
+  const pct = progressFraction(state);
+  const mins = Math.floor(state.elapsedMs / 60000);
+  const hh = String(Math.floor(mins / 60)).padStart(2, '0');
+  const mm = String(mins % 60).padStart(2, '0');
+  const label: Record<RunState['stage'], string> = {
+    resolve_company: 'resolving company',
+    index_roster: 'indexing roster',
+    load_targets: 'loading targets',
+    scoring: 'scoring targets',
+    complete: 'complete',
+    failed: 'failed',
+  };
+
+  return (
+    <span className="stat runhud" role="status" aria-live="polite">
+      <span>{label[state.stage]}</span>
+      {state.targetsTotal > 0 && (
+        <span>
+          {state.scanned.toLocaleString()} / {state.targetsTotal.toLocaleString()}
+          {pct !== null && ` · ${Math.round(pct * 100)}%`}
+        </span>
+      )}
+      <span className="found">{state.found.size} found</span>
+      <span>{hh}:{mm}</span>
+      {state.error !== null && <span className="err">{state.error}</span>}
+    </span>
   );
 }

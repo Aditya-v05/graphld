@@ -4,6 +4,7 @@ import type { GraphPayload } from '@core/web/payload.js';
 import { buildRenderModel, type RenderModel, type RenderNode } from '@core/web/graph-data.js';
 import { computeLayout, type Vec3 } from '@core/web/layout.js';
 import type { Emphasis } from '@core/web/highlight.js';
+import { Ignition } from './Ignition.js';
 import { COLOR, PAPER, SIZE, SIZE_MAX, SIZE_PER_LEAD } from './theme.js';
 
 /**
@@ -78,6 +79,19 @@ export class Constellation {
   private readonly halo: THREE.Sprite;
   private disposed = false;
 
+  /**
+   * Which leads have been found so far, or `null` for a finished run where everything is
+   * on screen. A node or link belonging to no revealed lead renders at zero opacity — that
+   * is how a target stays absent until its path is actually found, without touching a
+   * rebuild-only accessor like `nodeVisibility`.
+   */
+  private revealed: Set<string> | null = null;
+  private readonly ignition: Ignition;
+  private raf = 0;
+  private lastFrame = 0;
+  /** Precomputed, because the reveal check runs per node on every emphasis pass. */
+  private readonly nodeType = new Map<string, string>();
+
   // Scratch, reused every emphasis pass so hovering allocates nothing.
   private readonly paper = new THREE.Color(PAPER.base);
   private readonly scratch = new THREE.Color();
@@ -87,6 +101,7 @@ export class Constellation {
   constructor(container: HTMLElement, payload: GraphPayload, handlers: ConstellationHandlers = {}) {
     this.model = buildRenderModel(payload);
     this.positions = computeLayout(payload, this.model);
+    for (const n of this.model.nodes) this.nodeType.set(n.id, n.node.type);
     this.disc = discTexture();
 
     this.graph = new ForceGraph3D(container)
@@ -134,6 +149,9 @@ export class Constellation {
     }));
     this.halo.renderOrder = -1;
     scene.add(this.halo);
+
+    this.ignition = new Ignition(payload.dustCount);
+    scene.add(this.ignition.points);
 
     this.graph.zoomToFit(0, 90);
   }
@@ -202,11 +220,20 @@ export class Constellation {
 
   /** Apply an emphasis. Allocation-free and rebuild-free — this runs on every pointer move. */
   applyEmphasis(e: Emphasis): void {
+    this.lastEmphasis = e;
     for (const [id, sprite] of this.sprites) {
       const base = this.baseColour.get(id);
       const scale = this.baseScale.get(id) ?? 1;
       if (base === undefined) continue;
       const mat = sprite.material as THREE.SpriteMaterial;
+
+      // Not yet found: absent rather than dim. A target that has not been reached is not a
+      // weak lead, it is not a lead.
+      if (!this.isRevealed(id)) {
+        mat.opacity = 0;
+        continue;
+      }
+
       const on = e.idle || e.nodes.has(id);
       if (on) {
         mat.color.copy(base);
@@ -225,7 +252,9 @@ export class Constellation {
       const arr = attr.array as Float32Array;
       for (let i = 0; i < this.linkOrder.length; i += 1) {
         const key = this.linkOrder[i] as string;
-        const c = e.idle || e.links.has(key) ? this.linkActive : this.linkDim;
+        const c = !this.linkRevealedAt(i)
+          ? this.paper
+          : e.idle || e.links.has(key) ? this.linkActive : this.linkDim;
         const o = i * 6;
         arr[o] = c.r; arr[o + 1] = c.g; arr[o + 2] = c.b;
         arr[o + 3] = c.r; arr[o + 4] = c.g; arr[o + 5] = c.b;
@@ -233,6 +262,108 @@ export class Constellation {
       attr.needsUpdate = true;
     }
   }
+
+  private lastEmphasis: Emphasis = { idle: true, leads: new Set(), nodes: new Set(), links: new Set() };
+
+  /**
+   * A structural node is always present; a target appears only once a path reaches it.
+   *
+   * Map lookups rather than `find`. This runs once per node on every emphasis pass, and an
+   * array scan inside that loop would make hover quadratic — 158 nodes is 25,000 comparisons
+   * per pointer move, which is precisely the frame cost the whole no-rebuild design exists
+   * to avoid.
+   */
+  private isRevealed(nodeId: string): boolean {
+    if (this.revealed === null) return true;
+    // Champions, bridges and entities are the roster, not the discovery — they stay put.
+    if (this.nodeType.get(nodeId) !== 'target') return true;
+    const leads = this.model.leadsByNode.get(nodeId);
+    if (leads === undefined) return false;
+    for (const l of leads) if (this.revealed.has(l)) return true;
+    return false;
+  }
+
+  private linkRevealedAt(index: number): boolean {
+    if (this.revealed === null) return true;
+    const link = this.model.links[index];
+    if (link === undefined) return false;
+    for (const id of link.leadIds) if (this.revealed.has(id)) return true;
+    return false;
+  }
+
+  /**
+   * Enter live-run mode: nothing found yet, dust visible.
+   *
+   * Called the moment the target list is parsed — before a single profile is fetched — so
+   * the user sees the scale of what they asked for before any money is spent.
+   */
+  startLiveRun(): void {
+    this.revealed = new Set();
+    this.ignition.reveal();
+    this.applyEmphasis(this.lastEmphasis);
+    this.tick();
+  }
+
+  /** A path was found: light the target and fly it in from the shell. */
+  revealLead(leadId: string, targetNodeId: string): void {
+    if (this.revealed === null) this.revealed = new Set();
+    if (this.revealed.has(leadId)) return;
+    this.revealed.add(leadId);
+
+    const dest = this.positions.get(targetNodeId);
+    const sprite = this.sprites.get(targetNodeId);
+    if (dest !== undefined && sprite !== undefined) {
+      const to = new THREE.Vector3(dest.x, dest.y, dest.z);
+      const from = this.ignition.ignite(targetNodeId, to, performance.now());
+      sprite.position.copy(from);
+    }
+    this.applyEmphasis(this.lastEmphasis);
+    this.tick();
+  }
+
+  /** The run finished. Everything on screen, dust gone. */
+  finishRun(): void {
+    this.revealed = null;
+    this.ignition.beginFadeOut();
+    this.applyEmphasis(this.lastEmphasis);
+    this.tick();
+  }
+
+  /**
+   * The animation loop, running only while something is moving.
+   *
+   * Separate from the library's render loop, which draws every frame regardless. This one
+   * only mutates — it parks itself the moment no flight is in the air, so a finished run
+   * costs nothing.
+   */
+  private tick = (): void => {
+    if (this.disposed) return;
+    cancelAnimationFrame(this.raf);
+    const now = performance.now();
+    const dt = this.lastFrame === 0 ? 16 : now - this.lastFrame;
+    this.lastFrame = now;
+
+    const moving = this.ignition.step(now, dt);
+    for (const [nodeId, state] of moving) {
+      const sprite = this.sprites.get(nodeId);
+      if (sprite === undefined) continue;
+      sprite.position.copy(state.pos);
+      const mat = sprite.material as THREE.SpriteMaterial;
+      mat.opacity = Math.min(1, state.k * 1.4);
+    }
+
+    if (this.ignition.active) {
+      this.raf = requestAnimationFrame(this.tick);
+    } else {
+      this.lastFrame = 0;
+      // Settle exactly on the frozen destination rather than wherever easing stopped.
+      for (const [id, sprite] of this.sprites) {
+        const p = this.positions.get(id);
+        if (p !== undefined) sprite.position.set(p.x, p.y, p.z);
+      }
+      this.applyEmphasis(this.lastEmphasis);
+    }
+  };
 
   /** Park the halo under one node, or hide it. */
   setHalo(nodeId: string | null): void {
@@ -299,6 +430,8 @@ export class Constellation {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.ignition.dispose();
     this.graph._destructor();
     for (const s of this.sprites.values()) (s.material as THREE.SpriteMaterial).dispose();
     this.sprites.clear();

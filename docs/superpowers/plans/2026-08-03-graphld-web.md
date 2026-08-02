@@ -802,24 +802,50 @@ Duplicates and reordering are not hypothetical: a reconnecting `EventSource` rep
 - Create: `web/src/graph/Dust.ts`
 - Modify: `web/src/graph/Constellation.ts`
 
-- [ ] **Step 1: The dust cloud** — one `THREE.Points`, `dustCount` vertices on a
+- [x] **Step 1: The dust cloud** — one `THREE.Points`, `dustCount` vertices on a
   deterministic outer shell, added to `graph.scene()`. It is never a graph node.
-- [ ] **Step 2: Hide targets until found** — `nodeVisibility(n => n.type !== 'target' ||
+- [x] **Step 2: Hide targets until found** — `nodeVisibility(n => n.type !== 'target' ||
   found.has(n.id))`.
-- [ ] **Step 3: Ignition** — on `path_found`, claim a dust vertex, fade it out of the
+- [x] **Step 3: Ignition** — on `path_found`, claim a dust vertex, fade it out of the
   buffer, reveal the target node, and drive it from the dust coordinate to its final
   coordinate via `nodePositionUpdate` over ~900ms with smoothstep easing. The destination
   was fixed in Task 4, which is the only reason this can work.
-- [ ] **Step 4: Cull on completion** — on `stage: 'complete'`, fade the whole cloud out.
+- [x] **Step 4: Cull on completion** — on `stage: 'complete'`, fade the whole cloud out.
   Resting state is the constellation.
-- [ ] **Step 5: Emphasis without glow** — no bloom pass. A hovered node gets a soft
+- [x] **Step 5: Emphasis without glow** — no bloom pass. A hovered node gets a soft
   same-hue halo drawn beneath it plus a paper-coloured rim, which reads by subtracting
   contrast from its surroundings rather than adding light. `postProcessingComposer()`
   goes unused; additive blending has no light-theme equivalent.
-- [ ] **Step 6: Profile** at 4,330 dust + 200 nodes. Target 60fps on integrated graphics.
-- [ ] **Step 7: Commit**
+- [x] **Step 6: Profile** at 4,330 dust + 200 nodes. Target 60fps on integrated graphics.
+- [x] **Step 7: Commit**
 
 ---
+
+**Deviations from plan, as built:**
+- **`nodeVisibility` is not used** — it is a rebuild-only accessor, and the Task 5 guard bans
+  that whole family. An unfound target renders at zero opacity instead, which costs nothing
+  and keeps the no-rebuild invariant intact.
+- **A `revealed` set gates nodes AND links.** An unfound target is absent, not dim: it is not
+  a weak lead, it is not a lead. Links stay paper-coloured until one of their leads lands.
+- **Dust positions are pure and tested** (`dustPositions` in `src/web/layout.ts`) —
+  deterministic, inside their shell, outside the constellation, and specifically asserted
+  NOT to band into rings, which a naive index-ordered radius would do.
+- **The animation loop is separate from the library's and parks itself.** three.js draws
+  every frame regardless; this one only mutates, and stops the moment no flight is in the
+  air, so a finished run costs nothing.
+- **Two O(n²) lookups were caught and removed before they shipped.** `isRevealed` and
+  `linkRevealed` originally used `Array.find` inside a per-node loop — 158 nodes is ~25,000
+  comparisons per pointer move, exactly the frame cost the no-rebuild design exists to
+  prevent. Now a precomputed `nodeType` map and an index lookup.
+- **Sprites settle exactly on their frozen destination** when the last flight lands, rather
+  than wherever easing happened to stop.
+- **Replay is a button, not automatic.** Most users open a finished run; the live view is the
+  trailer, not the product. `useEffect` cleanup stops an in-flight replay on unmount.
+- **The HUD reports the recording's own timeline**, so a 72-second replay still shows the two
+  hours the run actually took. Compressing that number would misrepresent the very thing the
+  estimate screen exists to warn about.
+
+
 
 ### Task 10: Onboarding and the estimate gate
 

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { buildRenderModel } from '../../src/web/graph-data.js';
-import { computeLayout, DEFAULT_LAYOUT, spherePoint, type Vec3 } from '../../src/web/layout.js';
+import { computeLayout, DEFAULT_LAYOUT, dustPositions, spherePoint, type Vec3 } from '../../src/web/layout.js';
 import type { GraphPayload } from '../../src/web/payload.js';
 
 const FIXTURE = 'fixtures/web/graph.json';
@@ -136,5 +136,52 @@ describe.runIf(existsSync(FIXTURE))('against the generated fixture', () => {
   it('spreads the constellation over a usable volume', () => {
     const xs = [...pos.values()].map((p) => p.x);
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(100);
+  });
+});
+
+describe('dustPositions', () => {
+  it('is deterministic', () => {
+    expect(Array.from(dustPositions(500))).toEqual(Array.from(dustPositions(500)));
+  });
+
+  it('emits three finite coordinates per point', () => {
+    const d = dustPositions(1000);
+    expect(d.length).toBe(3000);
+    for (const v of d) expect(Number.isFinite(v)).toBe(true);
+  });
+
+  it('keeps every point inside the shell it was given', () => {
+    const inner = 240;
+    const outer = 430;
+    const d = dustPositions(2000, inner, outer);
+    for (let i = 0; i < 2000; i += 1) {
+      const r = Math.hypot(d[i * 3]!, d[i * 3 + 1]!, d[i * 3 + 2]!);
+      expect(r).toBeGreaterThanOrEqual(inner - 1e-6);
+      expect(r).toBeLessThanOrEqual(outer + 1e-6);
+    }
+  });
+
+  /** The reachable constellation must sit inside the dust, not among it. */
+  it('sits outside the constellation it surrounds', () => {
+    const d = dustPositions(500);
+    let min = Infinity;
+    for (let i = 0; i < 500; i += 1) {
+      min = Math.min(min, Math.hypot(d[i * 3]!, d[i * 3 + 1]!, d[i * 3 + 2]!));
+    }
+    expect(min).toBeGreaterThan(DEFAULT_LAYOUT.seedRadius);
+  });
+
+  it('does not band the shell into rings', () => {
+    // Radius must not be a simple function of index order.
+    const d = dustPositions(400);
+    const radii: number[] = [];
+    for (let i = 0; i < 400; i += 1) radii.push(Math.hypot(d[i * 3]!, d[i * 3 + 1]!, d[i * 3 + 2]!));
+    const ascending = radii.every((r, i) => i === 0 || r >= radii[i - 1]!);
+    expect(ascending).toBe(false);
+  });
+
+  it('handles zero and negative counts', () => {
+    expect(dustPositions(0).length).toBe(0);
+    expect(dustPositions(-5).length).toBe(0);
   });
 });
