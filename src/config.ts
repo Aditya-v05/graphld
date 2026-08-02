@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { parse } from 'smol-toml';
 import { z } from 'zod';
+import type { BandThresholds } from './score/band.js';
 
 const AppConfigSchema = z.object({
   azure: z.object({
@@ -26,6 +27,17 @@ const AppConfigSchema = z.object({
   search: z.object({
     max_hops: z.number().int().positive(),
   }),
+  bands: z.object({
+    very_strong: z.number().min(0).max(1),
+    strong: z.number().min(0).max(1),
+    medium: z.number().min(0).max(1),
+  }).refine(
+    (b) => b.very_strong > b.strong && b.strong > b.medium,
+    // A non-descending triple does not error anywhere downstream — `bandFor` simply
+    // returns the first matching band and one of them silently becomes unreachable.
+    // Caught here, at load, rather than as a band nobody ever sees.
+    { message: 'bands must be strictly descending: very_strong > strong > medium' },
+  ),
 });
 
 export interface AppConfig {
@@ -37,6 +49,7 @@ export interface AppConfig {
   pacing: { minDelayMs: number; jitterMs: number };
   apollo: { maxRosterPages: number };
   search: { maxHops: number };
+  bands: BandThresholds;
 }
 
 export function loadAppConfig(path = 'config/app.toml'): AppConfig {
@@ -64,6 +77,11 @@ export function loadAppConfig(path = 'config/app.toml'): AppConfig {
     },
     search: {
       maxHops: raw.search.max_hops,
+    },
+    bands: {
+      veryStrong: raw.bands.very_strong,
+      strong: raw.bands.strong,
+      medium: raw.bands.medium,
     },
   };
 }

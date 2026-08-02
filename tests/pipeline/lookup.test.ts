@@ -29,6 +29,7 @@ const app: AppConfig = {
   pacing: { minDelayMs: 0, jitterMs: 0 },
   apollo: { maxRosterPages: 20 },
   search: { maxHops: 3 },
+  bands: { veryStrong: 0.6, strong: 0.4, medium: 0.25 },
 };
 
 /** Our champion: overlapped with the target company's VP Marketing at Stripe. */

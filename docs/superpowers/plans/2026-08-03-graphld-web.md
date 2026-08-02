@@ -49,7 +49,7 @@ consumer, not after.
 - `bandFor(score: number, t: BandThresholds): Band`
 - `AppConfig.bands: BandThresholds`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
 // tests/score/band.test.ts
@@ -78,11 +78,11 @@ describe('bandFor', () => {
 });
 ```
 
-- [ ] **Step 2: Run it and watch it fail**
+- [x] **Step 2: Run it and watch it fail**
 
 `npx vitest run tests/score/band.test.ts` — expect "Cannot find module '../../src/score/band.js'".
 
-- [ ] **Step 3: Add the config block**
+- [x] **Step 3: Add the config block**
 
 ```toml
 # config/app.toml — append AFTER display_floor, BEFORE the first [table] header.
@@ -98,7 +98,7 @@ strong = 0.4
 medium = 0.25
 ```
 
-- [ ] **Step 4: Extend the schema and the type**
+- [x] **Step 4: Extend the schema and the type**
 
 ```ts
 // src/config.ts — inside AppConfigSchema, after search:
@@ -121,7 +121,7 @@ medium = 0.25
 
 Import `BandThresholds` from `./score/band.js`.
 
-- [ ] **Step 5: Write the pure function**
+- [x] **Step 5: Write the pure function**
 
 ```ts
 // src/score/band.ts
@@ -146,17 +146,17 @@ export function bandFor(score: number, t: BandThresholds): Band {
 }
 ```
 
-- [ ] **Step 6: Replace the ternary**
+- [x] **Step 6: Replace the ternary**
 
 At `scripts/run-batch.ts:412`, delete the local `band` helper and call
 `bandFor(n, app.bands)` instead. `app` is already in scope in that file.
 
-- [ ] **Step 7: Run the full suite**
+- [x] **Step 7: Run the full suite**
 
 `npm test` — 973 existing tests plus the new ones, all green. Then regenerate the CSV and
 confirm the band column is byte-identical to the committed one for the same input.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add config/app.toml src/config.ts src/score/band.ts scripts/run-batch.ts tests/score/band.test.ts
@@ -164,6 +164,19 @@ git commit -m "Give the score bands one home before adding a third reader"
 ```
 
 ---
+
+**Deviations from plan, as built:**
+- The test does *not* pin the loaded values to `0.6 / 0.4 / 0.25`. Pinning them would put
+  the numbers in two places again, which is the thing this task exists to stop. It asserts
+  well-formedness and strict descent instead.
+- A `.refine()` was added to the schema rejecting a non-descending triple at load, with a
+  test. A bad ordering throws no error anywhere downstream — `bandFor` returns the first
+  match and one band silently becomes unreachable.
+- `tests/pipeline/lookup.test.ts:23` builds an `AppConfig` literal and needed the new
+  field. Caught by `tsc --noEmit`, not by vitest, which does not typecheck.
+- Behaviour preservation was proved by running both the old ternary and `bandFor` over all
+  75 rows of the existing CSV — 0 mismatches, distribution unchanged at 2/9/8/56 — rather
+  than by regenerating the CSV, which would have cost a two-hour paid run.
 
 ### Task 2: Workspace scaffold and the fixture exporter
 

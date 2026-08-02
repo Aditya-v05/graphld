@@ -34,6 +34,7 @@ import { openDb } from '../src/store/db.js';
 import { loadAliases, normalizeEntityName, parentOf } from '../src/entities.js';
 import { PersonIndex } from '../src/person-index.js';
 import { loadAppConfig, requireEnv } from '../src/config.js';
+import { bandFor } from '../src/score/band.js';
 import { loadScoringConfig } from '../src/score/config.js';
 import { readTargets, sampleAcrossCompanies, type TargetRow } from '../src/pipeline/targets-csv.js';
 
@@ -408,8 +409,7 @@ for (const p of [...internal, ...targets, ...fundIntermediates]) {
   const cur = p.affiliations.find((a) => a.entityKind === 'company' && a.interval.end.kind === 'current');
   if (cur !== undefined) roleById.set(p.id, `${cur.roleRaw} @ ${cur.entityNameRaw}`);
 }
-const band = (n: number): string =>
-  n >= 0.6 ? 'very strong' : n >= 0.4 ? 'strong' : n >= 0.25 ? 'medium' : 'weak';
+const band = (n: number): string => bandFor(n, app.bands);
 
 interface HopCols {
   entity: string; kind: string; size: string; basis: string;

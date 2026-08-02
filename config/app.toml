@@ -18,6 +18,21 @@ display_floor = 0.15
 # is always reported, so a truncated list never reads as the whole picture.
 default_limit = 8
 
+# Score bands — the words a lead is described with. Purely presentational: a band changes
+# what a score is called, never how it ranks.
+#
+# Lifted out of a ternary in scripts/run-batch.ts, which was their only home. The web
+# payload would have been the third reader of these numbers, and this codebase has already
+# shipped one contradiction of exactly that shape — the CSV exporter held its own duration
+# threshold and kept flagging rows the scorer considered fine.
+#
+# Each cutoff is the inclusive lower bound of the band it names, and the three must stay
+# strictly descending or a band becomes unreachable. Tested in tests/score/band.test.ts.
+[bands]
+very_strong = 0.6
+strong = 0.4
+medium = 0.25
+
 [azure]
 endpoint = "https://jairelan2005-6346-resource.cognitiveservices.azure.com/"
 deployment = "gpt-5.6-luna"
