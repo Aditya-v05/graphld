@@ -55,14 +55,42 @@ Three real bugs, all found by comparing output rather than by reasoning:
    62**. Whichever rule is right, changing it is a scoring decision and needs to be made
    deliberately with a before/after, not slipped in as a determinism fix.
 
-## What a correct attempt needs first
+## What the round-trip test found: not the store
 
-The blocker is not the cache key. It is that **a stored profile is not currently provably
-equivalent to a freshly fetched and normalised one.** Until that holds, nothing built on top
-of reuse is safe.
+`tests/store/round-trip.test.ts` was written next, as the blocker above demanded. **It
+passes**, including 4,852 real stored profiles round-tripping strictly deep-equal with zero
+id collisions. It covers field fidelity, set fidelity (a colliding id silently deletes a
+person, so counts are asserted), the internal-side pin, and idempotence over five successive
+round trips.
 
-So the first task is a test, not a feature: fetch a set of targets, normalise them, store
-them, load them back, and assert the loaded people are deep-equal to the normalised ones.
-Whatever that test turns up is the actual bug. Only once it passes is a `scored` table worth
-adding — and even then `--rescore` reproducing a fresh run byte-for-byte should be the
-acceptance criterion, because that is the check that caught this.
+So the hypothesis in the previous section was wrong. Two further checks narrowed it further,
+and both came back clean:
+
+- **Identity resolution is sound.** Every one of the 4,426 CSV urls that resolves against the
+  store resolves to the *right* person — 4,369 hits, 57 genuinely absent, **0 mis-resolutions**.
+  Given this codebase's five previous identity-join bugs this was the leading suspect, and it
+  is not the cause.
+- **`companyCanonicalIds` is order-stable.** It reads like a candidate, being
+  first-writer-wins, but `winsDomain` already settles a contested spelling on the data rather
+  than on arrival order. Pinned by `tests/normalize/order-dependence.test.ts`.
+
+## Where it actually stands
+
+Storage, identity and canonicalisation are all ruled out. What demonstrably differs between a
+fresh run and one reusing stored profiles is the ORDER of the people list, and one
+order-dependence is confirmed: `fillHistoricalSizes` does `ratios.set(entityId, …)` once per
+affiliation, last writer wins, and a company has many affiliations each with its own aged
+figure. Reordering moved Nuance from 5,109 to 5,127.
+
+That is a 0.35% wobble on one row, though, and does not by itself explain `--rescore`
+returning 58 leads where a fresh run returns 75. **The gap between those two numbers is still
+unexplained**, and the next step is instrumentation rather than another hypothesis: dump the
+`shared` company set from both paths and diff it, since that count is the one observable that
+moves with the leads (166 companies fresh, 153 on reuse).
+
+Two things to carry into that work:
+
+1. Every hypothesis so far has been wrong, and each was disproved by measuring rather than by
+   reasoning. Measure first.
+2. `--rescore` reproducing a fresh run byte-for-byte is the acceptance criterion. It is what
+   caught this, and it is cheaper than any amount of care.
