@@ -559,7 +559,7 @@ target list, so the arrangement is stable and collision-free without a simulatio
 - Modify: `web/src/graph/Constellation.ts`
 - Test: `web/src/state/store.test.ts`
 
-- [ ] **Step 1: The store**
+- [x] **Step 1: The store**
 
 ```ts
 interface UiState {
@@ -574,29 +574,63 @@ interface UiState {
 `hideWeak` defaults to `true` — 56 of 75 are weak and the honest default is the 19 worth
 acting on.
 
-- [ ] **Step 2: Wire `onNodeHover` and `onNodeClick`** into the store. React panels
+- [x] **Step 2: Wire `onNodeHover` and `onNodeClick`** into the store. React panels
   subscribe; the graph reads the store directly in its own loop.
 
-- [ ] **Step 3: Dimming**
+- [x] **Step 3: Dimming**
 
 Non-path nodes drop to ~15% opacity. **Measure whether the colour-accessor plus
 `refresh()` route rebuilds geometry.** Hover fires continuously — if `refresh()` shows up
 in a profile, mutate `material.opacity` on the retained sprite objects instead and never
 call it on hover.
 
-- [ ] **Step 4: Write the performance test**
+- [x] **Step 4: Write the performance test**
 
 Assert that a hover transition performs no geometry allocation — spy on the graph's
 `refresh` and assert it is not called by `setHovered`.
 
-- [ ] **Step 5: Camera framing**
+- [x] **Step 5: Camera framing**
 
 On pin, `cameraPosition(framing(lead), centroid(lead), 800)`. No automatic camera movement
 on any other trigger.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ---
+
+**Deviations from plan, as built:**
+- **The `refresh()` question was answered by removing it, not by measuring it.** The library
+  redraws by rebuilding, so any accessor-driven dimming rebuilds 158 sprites and 128 lines
+  per pointer move. Instead the renderer retains its own per-node sprites and draws all
+  links as a single `LineSegments` — legitimate only because the layout is frozen, so link
+  positions are written once and never touched. Emphasis is a write into buffers that
+  already exist: no rebuild, no allocation, one draw call. The library is handed
+  `links: []` and never renders an edge.
+- **The performance test is a source-level guard**, `tests/web/render-guard.test.ts`, in the
+  same spirit as `tests/purity.test.ts`: no `refresh()`, no rebuild-only accessors
+  (`nodeColor`/`nodeOpacity`/`linkColor`/`linkOpacity`), links still drawn in-house, and no
+  `new THREE.*` inside `applyEmphasis`. Spying on a method that is never called would assert
+  nothing; the property is architectural, and there is no WebGL context in the test env.
+- **A material per node, not per type.** Emphasis varies colour and opacity per node, and a
+  shared material would dim every peer of the same kind along with it.
+- **Dimming lerps toward the paper colour**, not toward black or toward lower alpha alone.
+  On a light ground fading toward the background IS dimming; the dark-theme instinct is
+  backwards here.
+- **Hover resolves through leads, not adjacency**, and that logic is pure in
+  `src/web/highlight.ts`. Hovering a shared employer lights every complete path through it —
+  in the real run Cognizant carries two targets off one champion — where a neighbours-of-node
+  rule would light half of each path and none of the rest.
+- **A pin outranks a hover**, so the card being read cannot be stolen by the pointer drifting
+  across the canvas toward a button. Tested.
+- **`primaryLeadFor` picks the best-ranked lead** when a node belongs to several; a champion
+  can sit on eight and the card shows one.
+- **Filtered-away emphasis falls back to idle** rather than lighting an invisible path —
+  both for a hover over a hidden node and for a pin whose lead was filtered out. Tested.
+- **The click handler reads filters via `getState()`**, because it is created once at mount
+  and the closed-over value would be permanently stale.
+- **Escape unpins**; background click unpins.
+
+
 
 ### Task 6: The glass shell
 

@@ -3,38 +3,36 @@ import * as THREE from 'three';
 import type { GraphPayload } from '@core/web/payload.js';
 import { buildRenderModel, type RenderModel, type RenderNode } from '@core/web/graph-data.js';
 import { computeLayout, type Vec3 } from '@core/web/layout.js';
+import type { Emphasis } from '@core/web/highlight.js';
 import { COLOR, PAPER, SIZE, SIZE_MAX, SIZE_PER_LEAD } from './theme.js';
 
 /**
  * The imperative three.js shell. No decisions live here.
  *
- * Everything that can be reasoned about — which nodes belong to which lead, what survives a
- * filter, how big a hub should read — is in `@core/web/graph-data.js`, which is pure and
- * tested under plain node in the root suite. What is left is WebGL wiring that a test
- * environment has no context for, so keeping the split honest is what makes the logic
- * testable at all.
+ * Everything decidable — which nodes belong to which lead, what a filter keeps, what a
+ * hover emphasises — is pure and tested under plain node in `@core/web/*`. What remains is
+ * WebGL wiring a test environment has no context for.
  *
- * Owns its own animation loop. React must never re-create it and must never put node
- * positions in state; see App.tsx.
+ * ## Why this owns its own links
+ *
+ * The library redraws by rebuilding: `refresh()` tears down node objects and link geometry
+ * and makes them again. Hover fires on every pointer move, so routing dimming through a
+ * colour accessor plus `refresh()` would rebuild 158 sprites and 128 lines per frame. The
+ * design flagged that as something to measure; it is cheaper to make it structurally
+ * impossible.
+ *
+ * The frozen layout is what allows it. Links never move, so all 128 can be one
+ * `LineSegments` built once, and emphasis becomes a write into an existing colour buffer —
+ * no rebuild, no allocation, one draw call. The library is handed an empty link array and
+ * never renders an edge.
  */
 
-/**
- * A render node once the force graph has attached its own bookkeeping.
- *
- * The library's generic parameters do not survive `exactOptionalPropertyTypes` — its
- * `NodeObject` declares `x?: number` and friends, which will not unify with a required
- * shape — so the instance stays at the default generics and every accessor casts once, at
- * the boundary, where the library is in fact handing back the objects we gave it.
- */
 type NodeDatum = NodeObject & RenderNode;
 
-/**
- * One soft-edged disc, reused by every sprite.
- *
- * A disc rather than a lit sphere because the palette is ink on paper: a shaded sphere
- * reads as plastic against parchment, and its specular highlight is the one thing a light
- * ground cannot afford.
- */
+/** Dimming on paper means fading toward the ground, not toward black. */
+const DIM_MIX = 0.84;
+const DIM_OPACITY = 0.28;
+
 function discTexture(): THREE.Texture {
   const S = 64;
   const c = document.createElement('canvas');
@@ -58,20 +56,35 @@ function discTexture(): THREE.Texture {
 }
 
 function radiusFor(n: RenderNode): number {
-  const base = SIZE[n.node.type];
-  return Math.min(SIZE_MAX, base + Math.max(0, n.leadCount - 1) * SIZE_PER_LEAD);
+  return Math.min(SIZE_MAX, SIZE[n.node.type] + Math.max(0, n.leadCount - 1) * SIZE_PER_LEAD);
+}
+
+export interface ConstellationHandlers {
+  onHoverNode?: (id: string | null) => void;
+  onClickNode?: (id: string | null) => void;
 }
 
 export class Constellation {
   readonly model: RenderModel;
-  /** Every node's final position, decided once. Ignition in Task 9 flies targets to these. */
   readonly positions: Map<string, Vec3>;
+
   private readonly graph: ForceGraph3DInstance;
   private readonly disc: THREE.Texture;
-  private readonly materials = new Map<string, THREE.SpriteMaterial>();
+  private readonly sprites = new Map<string, THREE.Sprite>();
+  private readonly baseColour = new Map<string, THREE.Color>();
+  private readonly baseScale = new Map<string, number>();
+  private linkMesh: THREE.LineSegments | null = null;
+  private linkOrder: string[] = [];
+  private readonly halo: THREE.Sprite;
   private disposed = false;
 
-  constructor(container: HTMLElement, payload: GraphPayload) {
+  // Scratch, reused every emphasis pass so hovering allocates nothing.
+  private readonly paper = new THREE.Color(PAPER.base);
+  private readonly scratch = new THREE.Color();
+  private readonly linkActive = new THREE.Color(COLOR.link);
+  private readonly linkDim = new THREE.Color(COLOR.link).lerp(new THREE.Color(PAPER.base), DIM_MIX);
+
+  constructor(container: HTMLElement, payload: GraphPayload, handlers: ConstellationHandlers = {}) {
     this.model = buildRenderModel(payload);
     this.positions = computeLayout(payload, this.model);
     this.disc = discTexture();
@@ -82,17 +95,13 @@ export class Constellation {
       .nodeRelSize(1)
       .nodeThreeObject((n) => this.spriteFor(n as NodeDatum))
       .nodeLabel((n) => (n as NodeDatum).node.name)
-      .linkColor(() => COLOR.link)
-      .linkOpacity(0.16)
-      .linkWidth(0)
+      .onNodeHover((n) => handlers.onHoverNode?.(n === null ? null : String((n as NodeDatum).id)))
+      .onNodeClick((n) => handlers.onClickNode?.(n === null ? null : String((n as NodeDatum).id)))
+      .onBackgroundClick(() => handlers.onClickNode?.(null))
       /**
-       * No simulation, ever.
-       *
-       * `fx`/`fy`/`fz` pin a node outright — d3-force resets x to fx and vx to zero after
-       * every tick — and `cooldownTicks(0)` means there are no ticks to reset anything on.
-       * Belt and braces on purpose: the layout was computed once, in a pure function, and
-       * nothing in the render loop is allowed an opinion about where a node goes. That is
-       * what lets a target ignite and fly to a destination decided before it was found.
+       * No simulation, ever. `fx`/`fy`/`fz` pin outright and `cooldownTicks(0)` leaves no
+       * tick to reset them on. Both, deliberately — the layout was decided in a pure
+       * function and nothing in the render loop may hold an opinion about it.
        */
       .cooldownTicks(0)
       .warmupTicks(0)
@@ -101,51 +110,188 @@ export class Constellation {
           const p = this.positions.get(n.id) ?? { x: 0, y: 0, z: 0 };
           return { ...n, x: p.x, y: p.y, z: p.z, fx: p.x, fy: p.y, fz: p.z };
         }),
-        links: this.model.links.map((l) => ({ ...l })),
+        // Links are drawn by us; see the class comment.
+        links: [],
       });
 
-    /**
-     * Depth, the light-theme way.
-     *
-     * Fog toward the PAPER colour is what replaces the dark theme's brightness falloff — a
-     * far node recedes by dissolving into the ground rather than by dimming toward black.
-     * It costs nothing, applies to sprites and lines alike, and it is the reason no
-     * per-node depth alpha is computed anywhere.
-     */
     const scene = this.graph.scene();
-    scene.fog = new THREE.Fog(PAPER.base, 260, 1400);
 
-    // The default lights exist for the library's lit spheres. Sprites are unlit, and on a
-    // pale ground a stray directional light only tints the palette.
+    /**
+     * Depth, the light-theme way: a far node recedes by dissolving into the paper rather
+     * than dimming toward black. Applies to sprites and lines alike and costs nothing,
+     * which is why no per-node depth alpha is computed anywhere.
+     */
+    scene.fog = new THREE.Fog(PAPER.base, 260, 1400);
     this.graph.lights([new THREE.AmbientLight(0xffffff, 1)]);
 
-    // Frame the constellation once. Not on any later trigger — automatic camera movement
-    // during a two-hour run is nauseating, and the design rules it out.
+    this.buildLinks(scene);
+
+    // One reusable halo, parked invisible. Emphasis on paper is a soft same-hue glow UNDER
+    // the node — it reads by subtracting contrast from its surroundings, where an additive
+    // glow would only lighten the ground toward white.
+    this.halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.disc, transparent: true, opacity: 0, depthWrite: false, fog: true,
+    }));
+    this.halo.renderOrder = -1;
+    scene.add(this.halo);
+
     this.graph.zoomToFit(0, 90);
   }
 
+  /**
+   * All links as one `LineSegments` with per-vertex colours.
+   *
+   * Legitimate only because the layout is frozen: positions are written once and never
+   * touched again, so the per-frame cost is a single draw call and emphasis is a write into
+   * the colour attribute.
+   */
+  private buildLinks(scene: THREE.Scene): void {
+    const links = this.model.links;
+    const pos = new Float32Array(links.length * 6);
+    const col = new Float32Array(links.length * 6);
+    this.linkOrder = links.map((l) => l.key);
+
+    links.forEach((l, i) => {
+      const a = this.positions.get(l.source) ?? { x: 0, y: 0, z: 0 };
+      const b = this.positions.get(l.target) ?? { x: 0, y: 0, z: 0 };
+      pos.set([a.x, a.y, a.z, b.x, b.y, b.z], i * 6);
+      col.set([
+        this.linkActive.r, this.linkActive.g, this.linkActive.b,
+        this.linkActive.r, this.linkActive.g, this.linkActive.b,
+      ], i * 6);
+    });
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(col, 3));
+
+    this.linkMesh = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.5,
+      // Never additive: on paper an additive line lightens the ground and disappears.
+      blending: THREE.NormalBlending,
+      fog: true,
+    }));
+    scene.add(this.linkMesh);
+  }
+
   private spriteFor(n: NodeDatum): THREE.Object3D {
-    const colour = COLOR[n.node.type];
-    let mat = this.materials.get(colour);
-    if (mat === undefined) {
-      mat = new THREE.SpriteMaterial({
-        map: this.disc,
-        color: new THREE.Color(colour),
-        transparent: true,
-        // Never additive. On paper an additive sprite lightens toward white and vanishes.
-        blending: THREE.NormalBlending,
-        depthWrite: false,
-        fog: true,
-      });
-      this.materials.set(colour, mat);
-    }
-    const sprite = new THREE.Sprite(mat);
+    const existing = this.sprites.get(n.id);
+    if (existing !== undefined) return existing;
+
+    const colour = new THREE.Color(COLOR[n.node.type]);
+    // A material per node, not per type: emphasis varies opacity and colour per node, and a
+    // shared material would dim every peer of the same kind along with it.
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.disc,
+      color: colour.clone(),
+      transparent: true,
+      blending: THREE.NormalBlending,
+      depthWrite: false,
+      fog: true,
+    }));
     const r = radiusFor(n) * 2;
     sprite.scale.set(r, r, 1);
+
+    this.sprites.set(n.id, sprite);
+    this.baseColour.set(n.id, colour);
+    this.baseScale.set(n.id, r);
     return sprite;
   }
 
-  /** The underlying instance, for the interaction and layout work in Tasks 4 and 5. */
+  /** Apply an emphasis. Allocation-free and rebuild-free — this runs on every pointer move. */
+  applyEmphasis(e: Emphasis): void {
+    for (const [id, sprite] of this.sprites) {
+      const base = this.baseColour.get(id);
+      const scale = this.baseScale.get(id) ?? 1;
+      if (base === undefined) continue;
+      const mat = sprite.material as THREE.SpriteMaterial;
+      const on = e.idle || e.nodes.has(id);
+      if (on) {
+        mat.color.copy(base);
+        mat.opacity = 1;
+        sprite.scale.setScalar(scale * (e.idle ? 1 : 1.18));
+      } else {
+        mat.color.copy(this.scratch.copy(base).lerp(this.paper, DIM_MIX));
+        mat.opacity = DIM_OPACITY;
+        sprite.scale.setScalar(scale);
+      }
+      sprite.scale.z = 1;
+    }
+
+    if (this.linkMesh !== null) {
+      const attr = this.linkMesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+      const arr = attr.array as Float32Array;
+      for (let i = 0; i < this.linkOrder.length; i += 1) {
+        const key = this.linkOrder[i] as string;
+        const c = e.idle || e.links.has(key) ? this.linkActive : this.linkDim;
+        const o = i * 6;
+        arr[o] = c.r; arr[o + 1] = c.g; arr[o + 2] = c.b;
+        arr[o + 3] = c.r; arr[o + 4] = c.g; arr[o + 5] = c.b;
+      }
+      attr.needsUpdate = true;
+    }
+  }
+
+  /** Park the halo under one node, or hide it. */
+  setHalo(nodeId: string | null): void {
+    const mat = this.halo.material as THREE.SpriteMaterial;
+    if (nodeId === null) {
+      mat.opacity = 0;
+      return;
+    }
+    const p = this.positions.get(nodeId);
+    const base = this.baseColour.get(nodeId);
+    if (p === undefined || base === undefined) {
+      mat.opacity = 0;
+      return;
+    }
+    this.halo.position.set(p.x, p.y, p.z);
+    const r = (this.baseScale.get(nodeId) ?? 4) * 3.1;
+    this.halo.scale.set(r, r, 1);
+    mat.color.copy(base);
+    mat.opacity = 0.2;
+  }
+
+  /**
+   * Ease the camera to frame a set of nodes.
+   *
+   * Only ever called on an explicit pin. Nothing moves the camera automatically — flying to
+   * each new edge over a two-hour run is nauseating, and the design rules it out.
+   */
+  frameNodes(ids: ReadonlySet<string>, durationMs = 700): void {
+    if (ids.size === 0) return;
+    let cx = 0; let cy = 0; let cz = 0; let n = 0;
+    for (const id of ids) {
+      const p = this.positions.get(id);
+      if (p === undefined) continue;
+      cx += p.x; cy += p.y; cz += p.z; n += 1;
+    }
+    if (n === 0) return;
+    cx /= n; cy /= n; cz /= n;
+
+    let spread = 0;
+    for (const id of ids) {
+      const p = this.positions.get(id);
+      if (p === undefined) continue;
+      spread = Math.max(spread, Math.hypot(p.x - cx, p.y - cy, p.z - cz));
+    }
+    const distance = Math.max(90, spread * 3.2 + 70);
+
+    // Approach along the current view direction, so framing never spins the world.
+    const cam = this.graph.camera();
+    const dir = new THREE.Vector3(cam.position.x, cam.position.y, cam.position.z);
+    if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+    dir.normalize();
+
+    this.graph.cameraPosition(
+      { x: cx + dir.x * distance, y: cy + dir.y * distance, z: cz + dir.z * distance },
+      { x: cx, y: cy, z: cz },
+      durationMs,
+    );
+  }
+
   instance(): ForceGraph3DInstance {
     return this.graph;
   }
@@ -154,8 +300,13 @@ export class Constellation {
     if (this.disposed) return;
     this.disposed = true;
     this.graph._destructor();
-    for (const m of this.materials.values()) m.dispose();
-    this.materials.clear();
+    for (const s of this.sprites.values()) (s.material as THREE.SpriteMaterial).dispose();
+    this.sprites.clear();
+    (this.halo.material as THREE.SpriteMaterial).dispose();
+    if (this.linkMesh !== null) {
+      this.linkMesh.geometry.dispose();
+      (this.linkMesh.material as THREE.Material).dispose();
+    }
     this.disc.dispose();
   }
 }
