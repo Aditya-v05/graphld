@@ -130,3 +130,73 @@ export function loadPredictions(db: Db, targetPersonId: string): PredictionRow[]
     .all(targetPersonId) as RawPredictionRow[];
   return rows.map(toPredictionRow);
 }
+
+/**
+ * Mark a target as fully scored under one exact set of inputs.
+ *
+ * `pathCount` may be zero, and recording that is the point: 98% of a target list produces
+ * no path, and without a positive record of "scored, found nothing" every one of them would
+ * be recomputed on every run — which is most of the work the incremental pass exists to
+ * avoid.
+ */
+export interface ScoredRow {
+  scoreKey: string;
+  targetPersonId: string;
+  configVersion: string;
+  scoredAt: string;
+  pathCount: number;
+}
+
+const MARK_SCORED_SQL =
+  `INSERT INTO scored (score_key, target_person_id, config_version, scored_at, path_count)
+   VALUES (?, ?, ?, ?, ?)
+   ON CONFLICT(score_key) DO UPDATE SET scored_at = excluded.scored_at,
+                                        path_count = excluded.path_count`;
+
+export function markScored(db: Db, row: ScoredRow): void {
+  db.prepare(MARK_SCORED_SQL).run(
+    row.scoreKey, row.targetPersonId, row.configVersion, row.scoredAt, row.pathCount,
+  );
+}
+
+/**
+ * A reusable writer, for the batch driver's per-target loop.
+ *
+ * `markScored` prepares its statement on every call, which is fine once and costly 4,405
+ * times — it was most of a 45-second regression when the incremental pass first landed.
+ * Preparing once and reusing the statement is the whole difference.
+ */
+export function scoredWriter(db: Db): (row: ScoredRow) => void {
+  const stmt = db.prepare(MARK_SCORED_SQL);
+  return (row) => {
+    stmt.run(row.scoreKey, row.targetPersonId, row.configVersion, row.scoredAt, row.pathCount);
+  };
+}
+
+/** Every score key recorded so far, for the incremental plan to consult. */
+export function loadScoredKeys(db: Db): Set<string> {
+  const rows = db.prepare('SELECT score_key FROM scored').all() as { score_key: string }[];
+  return new Set(rows.map((r) => r.score_key));
+}
+
+/**
+ * The predictions from this target's most recent scoring, and only those.
+ *
+ * `loadPredictions` returns the whole history on purpose — the table is an append-only log
+ * so a model change can be measured against what it replaced. Reusing a result needs the
+ * opposite: the latest batch alone, or a re-run would resurrect every score the target ever
+ * had and rank them all.
+ */
+export function latestPredictionsFor(db: Db, targetPersonId: string): PredictionRow[] {
+  const rows = db
+    .prepare(
+      `SELECT created_at, config_version, target_person_id, target_entity_id,
+              champion_id, via_id, hops, score, edges_json
+         FROM predictions WHERE target_person_id = ?
+           AND created_at = (SELECT MAX(created_at) FROM predictions
+                               WHERE target_person_id = ?)
+         ORDER BY id`,
+    )
+    .all(targetPersonId, targetPersonId) as RawPredictionRow[];
+  return rows.map(toPredictionRow);
+}
