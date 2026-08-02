@@ -217,10 +217,42 @@ mounting the vanilla build into a `useEffect` gives tighter control over when th
 touched at all.
 
 - **Dust** — one `THREE.Points` with a `BufferGeometry` of ~4,330 vertices, added directly
-  to `scene()`, with a shader driving per-vertex twinkle and ignition state.
+  to `scene()`, with a shader driving per-vertex drift and ignition state.
 - **Nodes** — `nodeThreeObject()`, ~200 sprites sized by kind.
-- **Glow** — `UnrealBloomPass` on `postProcessingComposer()`.
 - **Links** — the library's own geometry.
+- **No bloom.** See below.
+
+### Ink on paper, not light in space
+
+The palette is parchment: a warm paper ground with muted pastel nodes. That is not a
+recolouring of a dark theme, and treating it as one produces mud.
+
+Everything glowing is additive, and additive blending only reads against darkness. On a
+light ground an additive halo lightens paper toward white and the node *loses* contrast
+exactly where it was supposed to gain emphasis. So:
+
+- **`UnrealBloomPass` is dropped.** It was in an earlier draft; it has no light-theme
+  equivalent and `postProcessingComposer()` goes unused.
+- **Depth reads as opacity and size**, never as brightness. Far nodes fade toward the paper
+  rather than dimming toward black — same cue, opposite direction.
+- **Links are darker than the ground.** A warm grey at low alpha, never additive.
+- **Emphasis is a soft halo plus a paper-coloured rim**, drawn under and around the node.
+  It works because it *subtracts* contrast from the surroundings instead of adding light.
+
+```
+paper       #F3EBD9    ink         #3E3527
+paper-2     #EDE3CE    ink-2       #6E6252
+edge        #D6C7A8    ink-3       #9A8D77
+
+champion    #5F8C7D  sage         very strong  #3F7A68
+bridge      #93809F  lilac        strong       #7B9455
+entity      #A89675  taupe        medium       #BC8E3E
+target      #C97F4E  terracotta   weak         #9A8D77
+dust        #CFC0A0  pale sand    flag         #B45E33
+```
+
+A subtle SVG-turbulence grain sits over the canvas at low opacity in `multiply`. It costs
+one fixed div and stops a large flat cream field reading as an unstyled page.
 
 Two things to verify during build rather than assume:
 
@@ -296,8 +328,12 @@ a run, they will open a finished one.
 - **Filters** — hops, band, and *hide weak* defaulting to **on**. The real run produced 2
   very strong, 9 strong, 8 medium and 56 weak, so the honest default is the 19 worth acting
   on, with the tail one click away.
-- **Panel scrim** — dust culls and the graph dims inside each panel's screen rect. Glass
-  over a moving particle field is otherwise a legibility fight that more blur does not win.
+- **Panel scrim** — dust culls inside each panel's screen rect. The dimming half of this is
+  no longer needed: the legibility fight was a dark-theme problem, where bright particles
+  punched through translucent glass. On parchment the panels are warm translucent paper
+  over a lighter ground, and a soft drop shadow plus a `--edge` border separates them
+  without touching the graph. Culling the dust behind them is still worth it — moving
+  specks under text are distracting at any brightness.
 - **Accessibility** — a 3D force graph is not an accessible surface. The list is: it is
   real DOM, keyboard navigable, and carries every lead the graph does. `prefers-reduced-motion`
   disables auto-orbit and reduces ignition to a fade.

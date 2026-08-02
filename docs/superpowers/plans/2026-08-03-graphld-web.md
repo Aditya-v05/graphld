@@ -328,16 +328,44 @@ export interface RunEstimate {
 
 ```ts
 // web/src/graph/theme.ts
-export const COLOR = {
-  champion: 0x22d3ee,
-  bridge:   0xa78bfa,
-  entity:   0x94a3b8,
-  target:   0xfbbf24,
-  dust:     0x334155,
-  link:     0x7dc3e6,
+/**
+ * Parchment. A warm paper ground with muted pastel nodes.
+ *
+ * This is not a recoloured dark theme, and the difference is not cosmetic. Glow is
+ * additive, and additive blending only reads against darkness — on paper a halo
+ * lightens the ground toward white and the node LOSES contrast exactly where it was
+ * meant to gain it. So there is no bloom pass, depth reads as opacity and size rather
+ * than brightness, and links are darker than the ground rather than brighter.
+ */
+export const PAPER = {
+  base:  '#F3EBD9',
+  panel: '#FAF5EA',
+  edge:  '#D6C7A8',
+  ink:   '#3E3527',
+  ink2:  '#6E6252',
+  ink3:  '#9A8D77',
 } as const;
 
-export const SIZE = { champion: 2.3, bridge: 2.3, entity: 3.1, target: 2.0 } as const;
+export const COLOR = {
+  champion: 0x5f8c7d,  // sage
+  bridge:   0x93809f,  // lilac
+  entity:   0xa89675,  // taupe
+  target:   0xc97f4e,  // terracotta
+  dust:     0xcfc0a0,  // pale sand
+  link:     0x96825f,  // warm grey — darker than paper, never additive
+} as const;
+
+export const BAND_COLOR = {
+  'very strong': '#3F7A68',
+  strong:        '#7B9455',
+  medium:        '#BC8E3E',
+  weak:          '#9A8D77',
+} as const;
+
+export const SIZE = { champion: 2.6, bridge: 2.8, entity: 3.4, target: 2.3 } as const;
+
+/** Far nodes fade toward the paper, not toward black. Same cue, opposite direction. */
+export const DEPTH_ALPHA = { near: 1.0, far: 0.2 } as const;
 ```
 
 - [ ] **Step 2: Mount the graph, once**
@@ -348,7 +376,11 @@ export const SIZE = { champion: 2.3, bridge: 2.3, entity: 3.1, target: 2.0 } as 
 `ref`.
 
 Configure: `nodeThreeObject` returning a sprite coloured by `node.type`,
-`nodeVal` from `SIZE`, `backgroundColor('#060a14')`, `showNavInfo(false)`.
+`nodeVal` from `SIZE`, `backgroundColor(PAPER.base)`, `showNavInfo(false)`.
+
+Add the paper grain as a fixed `div` over the canvas — an inline SVG `feTurbulence` data
+URI at low opacity in `mix-blend-mode: multiply`. One element, no asset, and it stops a
+large flat cream field reading as an unstyled page.
 
 - [ ] **Step 3: Smoke test**
 
@@ -476,8 +508,10 @@ on any other trigger.
   canvas. Lead list top-left, filters top-right.
 - [ ] **Step 2: Bidirectional highlight** — row hover sets `hoveredId`; node hover scrolls
   the matching row into view and highlights it. One source of truth, both directions.
-- [ ] **Step 3: The scrim** — dust culls and the graph dims inside each panel's screen
-  rect. Not more blur; more blur is the trap.
+- [ ] **Step 3: The scrim** — dust culls inside each panel's screen rect. No dimming: on
+  parchment the panels are warm translucent paper over a lighter ground, so a soft drop
+  shadow and a `--edge` border separate them without touching the graph. Culling is still
+  worth it — moving specks under text distract at any brightness.
 - [ ] **Step 4: Test** that the list renders 19 rows with `hideWeak` on, 75 with it off,
   and that keyboard navigation reaches every row. The list is the accessible surface —
   the graph is not one.
@@ -563,7 +597,10 @@ Duplicates and reordering are not hypothetical: a reconnecting `EventSource` rep
   was fixed in Task 4, which is the only reason this can work.
 - [ ] **Step 4: Cull on completion** — on `stage: 'complete'`, fade the whole cloud out.
   Resting state is the constellation.
-- [ ] **Step 5: Bloom** — `UnrealBloomPass` on `postProcessingComposer()`.
+- [ ] **Step 5: Emphasis without glow** — no bloom pass. A hovered node gets a soft
+  same-hue halo drawn beneath it plus a paper-coloured rim, which reads by subtracting
+  contrast from its surroundings rather than adding light. `postProcessingComposer()`
+  goes unused; additive blending has no light-theme equivalent.
 - [ ] **Step 6: Profile** at 4,330 dust + 200 nodes. Target 60fps on integrated graphics.
 - [ ] **Step 7: Commit**
 
