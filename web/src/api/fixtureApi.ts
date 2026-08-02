@@ -1,5 +1,6 @@
 import type { GraphPayload, RunEvent } from '@core/web/payload.js';
 import type { GraphldApi, ResolvedCompany, RunEstimate } from './client.js';
+import { parseEventLines, replay } from '../run/player.js';
 
 /**
  * Reads what `scripts/export-web-fixtures.ts` wrote. Served at `/fixtures` by a dev-server
@@ -7,6 +8,9 @@ import type { GraphldApi, ResolvedCompany, RunEstimate } from './client.js';
  */
 export class FixtureApi implements GraphldApi {
   private cached: GraphPayload | null = null;
+
+  /** Wall-clock speed for the replay. 100 turns the recorded two hours into ~72 seconds. */
+  constructor(private readonly speed = 100) {}
 
   async getGraph(_runId: string): Promise<GraphPayload> {
     if (this.cached !== null) return this.cached;
@@ -40,8 +44,34 @@ export class FixtureApi implements GraphldApi {
     return { runId: g.run.id };
   }
 
-  /** Task 8 replaces this with the real player. The interface is fixed now so nothing waits. */
-  subscribe(_runId: string, _onEvent: (e: RunEvent) => void): () => void {
-    throw new Error('FixtureApi.subscribe arrives with the event player in Task 8');
+  /**
+   * The recording, on a scaled clock.
+   *
+   * Returns its unsubscribe synchronously even though the fetch is async, because callers
+   * unmount before slow networks finish and an unsubscribe you cannot call yet is not one.
+   * A cancellation that lands mid-fetch prevents the replay from ever starting.
+   */
+  subscribe(_runId: string, onEvent: (e: RunEvent) => void): () => void {
+    let cancelled = false;
+    let stopReplay: (() => void) | null = null;
+
+    void fetch('/fixtures/events.jsonl')
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`no recording at /fixtures/events.jsonl (${res.status})`);
+        return res.text();
+      })
+      .then((text) => {
+        if (cancelled) return;
+        stopReplay = replay(parseEventLines(text), onEvent, { speed: this.speed });
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        onEvent({ t: 0, type: 'error', message: String(e), fatal: true });
+      });
+
+    return () => {
+      cancelled = true;
+      stopReplay?.();
+    };
   }
 }

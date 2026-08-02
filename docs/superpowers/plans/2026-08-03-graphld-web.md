@@ -736,7 +736,7 @@ Pure logic, no rendering. This is the piece the live backend will reuse untouche
 - Modify: `web/src/api/fixtureApi.ts` (implement `subscribe`)
 - Test: `web/src/run/reducer.test.ts`
 
-- [ ] **Step 1: Write the reducer test first**
+- [x] **Step 1: Write the reducer test first**
 
 ```ts
 it('is idempotent under duplicate events', () => {
@@ -758,16 +758,43 @@ it('never regresses the stage', () => {
 
 Duplicates and reordering are not hypothetical: a reconnecting `EventSource` replays.
 
-- [ ] **Step 2: Implement `reduce`** as a pure `(RunState, RunEvent) => RunState`.
-- [ ] **Step 3: The player** — reads `events.jsonl`, emits on a clock scaled by
+- [x] **Step 2: Implement `reduce`** as a pure `(RunState, RunEvent) => RunState`.
+- [x] **Step 3: The player** — reads `events.jsonl`, emits on a clock scaled by
   `speed` (default 100×), returns an unsubscribe. Same callback signature the HTTP
   implementation will use.
-- [ ] **Step 4: Extend the exporter** to emit `events.jsonl` from stored timestamps,
+- [x] **Step 4: Extend the exporter** to emit `events.jsonl` from stored timestamps,
   interpolating `progress` linearly where per-target times were not recorded. Every
   `path_found` must reference a lead that exists in `graph.json` — assert it.
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ---
+
+**Deviations from plan, as built:**
+- **The reducer lives in `src/web/run-state.ts`, not `web/`**, so the eventual server can
+  import it and so it is tested in the root suite under plain node. It is the one piece the
+  live backend reuses untouched, which is exactly the argument for putting it on the shared
+  side of the wire.
+- **`justFound` / `justJoined` are part of the state.** Ignition needs to know what is NEW,
+  and making the caller diff two sets on every event would do the same work twice. A
+  duplicate event announces nothing, which is what stops a reconnect re-firing animations.
+- **`failed` outranks `complete`.** A run that reported a fatal error did not finish,
+  whatever arrives afterwards.
+- **`progress` is monotonic** in both `scanned` and `total`, so a stale tick from before a
+  reconnect cannot rewind the counter.
+- **The player batches timers by scaled instant, not one per event.** At 100× several
+  events routinely collapse onto the same millisecond; scheduling them separately would
+  smear a burst of `path_found` across frames when they happened at the same moment.
+- **`subscribe` returns its unsubscribe synchronously** even though the fetch is async.
+  Callers unmount before slow networks finish, and an unsubscribe you cannot call yet is
+  not one — a cancellation landing mid-fetch prevents the replay from ever starting.
+- **The real recording is a test input**, not just a demo asset: folded straight, folded
+  shuffled, and folded twice, all reaching identical state, with every lead announced
+  exactly once.
+- A conditional type in the test file (`RunEvent extends { stage: infer S } ? S`) collapsed
+  to `never` over the union. vitest passed regardless — second time this session a green
+  suite hid a type error, and the reason `tsc --noEmit` runs separately.
+
+
 
 ### Task 9: Dust and ignition
 
