@@ -1,7 +1,7 @@
 import type { Entity, Person } from '../types.js';
-import { isInvestorFirm, toCompanyDetails } from '../normalize/company.js';
+import { isInvestorFirm, toCompanyDetails, type CompanyDetails } from '../normalize/company.js';
 import { isInvestorRole } from '../normalize/roles.js';
-import { normalizeEntityName } from '../entities.js';
+import { EntityIndex } from '../entity-index.js';
 
 /**
  * Graph expansion: fetching rosters for companies nobody asked about, because the
@@ -166,7 +166,21 @@ export function gateExpansion(opts: {
   already: string[];
   smallCompanyMax: number;
 }): { keep: ExpansionCandidate[]; skipped: GateDecision[] } {
-  const details = opts.pages.map(toCompanyDetails);
+  // Pages indexed under every spelling — slug, numeric url segment, display name, domain —
+  // rather than matched by testing whether the candidate url CONTAINS the page slug. That test
+  // can never succeed for a numeric url like `/company/601679/`, which is how Northzone and
+  // Vestigo Ventures were both rejected as "not resolvable as a fund": the wrong answer arrived
+  // at by the right rule. See src/entity-index.ts.
+  const pageIndex = new EntityIndex<CompanyDetails>();
+  for (const raw of opts.pages) {
+    const d = toCompanyDetails(raw);
+    if (d === null) continue;
+    pageIndex.add({
+      name: d.name,
+      domain: d.domain,
+      linkedinUrl: d.slug === null ? null : `https://www.linkedin.com/company/${d.slug}/`,
+    }, d);
+  }
   const already = new Set(opts.already.map((u) => u.toLowerCase()));
 
   const keep: ExpansionCandidate[] = [];
@@ -178,17 +192,7 @@ export function gateExpansion(opts: {
       continue;
     }
 
-    // Matched by slug-in-url, then by NAME.
-    //
-    // A LinkedIn company url is not always a slug: Northzone is
-    // `/company/601679/` and Vestigo Ventures is `/company/10472198/`. A numeric url can
-    // never contain the page's slug, so slug matching alone reported "not resolvable as a
-    // fund" for two real venture funds and the gate rejected both — which is the wrong
-    // answer arrived at by the right rule, the worst kind to leave in.
-    const page = details.find((d) => d !== null && d.slug !== null && c.url.toLowerCase().includes(d.slug))
-      ?? details.find((d) => d !== null && d.name !== null
-        && normalizeEntityName(d.name) === normalizeEntityName(c.name))
-      ?? null;
+    const page = pageIndex.find({ url: c.url, name: c.name }) ?? null;
     // The entity is an exact-id fallback for size when the page will not resolve. The
     // script matched on a normalised company name here and returned null for
     // Accenture while holding its headcount under the id all along.

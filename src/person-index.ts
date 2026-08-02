@@ -182,3 +182,36 @@ export class PersonIndex<T> {
     return lines;
   }
 }
+
+
+/**
+ * Do two LinkedIn identifiers name the same person?
+ *
+ * For the case that is a pairwise COMPARISON rather than a lookup against a collection — a
+ * recommendation carries one counterparty slug and is checked against one person, so there is
+ * nothing to index. The exposure is identical though: `a !== b` on raw strings fails whenever
+ * the two sides spell the identity differently, which is how five joins broke elsewhere. A
+ * recommendation written before someone renamed their profile, or carrying a percent-encoded
+ * slug, would silently not match — and a recommendation is the strongest single signal in the
+ * system, so losing one is expensive.
+ */
+export function sameLinkedInIdentity(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const forms = (x: string): Set<string> => {
+    const out = new Set<string>();
+    const raw = x.trim().toLowerCase();
+    if (raw === '') return out;
+    out.add(raw);
+    out.add(decodeSafely(raw));
+    const c = canonicalSlug(x);
+    if (c !== null) { out.add(c); out.add(decodeSafely(c)); }
+    return out;
+  };
+  const fa = forms(a);
+  if (fa.size === 0) return false;
+  for (const f of forms(b)) if (fa.has(f)) return true;
+  return false;
+}

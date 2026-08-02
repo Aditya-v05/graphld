@@ -50,6 +50,7 @@ import { loadScoringConfig } from '../src/score/config.js';
 import { apolloDepartment, teamQueries } from '../src/pipeline/team-slice.js';
 import { readTargets } from '../src/pipeline/targets-csv.js';
 import { canonicalSlug } from '../src/identity.js';
+import { PersonIndex } from '../src/person-index.js';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
 
@@ -215,17 +216,21 @@ const correct = (people: Person[]): Person[] =>
   scaleCohortSizes(demoteFalseInvestorCohorts(people, entityMap), entityMap, cfg.entity.size.cohortShare);
 
 const internal = estimateSizes(correct(canonicalizeCompanyIds(internalRaw, canonicalIds)), entityMap, now, cfg.entity.functionShare);
+// One index per side, accepting a urn, a slug, a percent-encoded slug or a full url. Replaces
+// two hand-rolled slug maps of exactly the kind that broke five joins elsewhere.
+const bridgeIndex = new PersonIndex<Person>();
 const bridgesBySlug = new Map<string, Person>();
 for (const p of estimateSizes(correct(canonicalizeCompanyIds(bridgeNorm.people, canonicalIds)), entityMap, now, cfg.entity.functionShare)) {
+  bridgeIndex.add(p, p);
   if (p.linkedinSlug !== null) bridgesBySlug.set(p.linkedinSlug, p);
 }
-const targetsBySlug = new Map<string, Person>();
+const targetIndex = new PersonIndex<Person>();
 for (const p of estimateSizes(correct(canonicalizeCompanyIds(targetNorm.people, canonicalIds)), entityMap, now, cfg.entity.functionShare)) {
-  if (p.linkedinSlug !== null) targetsBySlug.set(p.linkedinSlug, p);
+  targetIndex.add(p, p);
 }
 
 const names: NameLookup = new Map<string, string>();
-for (const p of [...internal, ...bridgesBySlug.values(), ...targetsBySlug.values()]) names.set(p.id, p.name);
+for (const p of [...internal, ...bridgesBySlug.values(), ...targetNorm.people]) names.set(p.id, p.name);
 
 interface Found { name: string; title: string; company: string; url: string; score: number; rendered: string }
 const found: Found[] = [];
@@ -249,8 +254,7 @@ const diag = { noneTouchOurSide: 0, noneTouchTarget: 0, bothButBelowFloor: 0 };
 const belowFloorScores: { url: string; name: string; company: string; best: number }[] = [];
 
 for (const s of withTeam) {
-  const slug = canonicalSlug(s.row.linkedinUrl);
-  const target = slug === null ? undefined : targetsBySlug.get(slug);
+  const target = targetIndex.find(s.row.linkedinUrl);
   if (target === undefined) continue;
   attempted += 1;
 
@@ -258,9 +262,7 @@ for (const s of withTeam) {
   // bridge at one bank stand between our side and a target at another, which is not a route
   // anybody can walk.
   const intermediates = s.urls
-    .map((u) => canonicalSlug(u))
-    .filter((x): x is string => x !== null)
-    .map((x) => bridgesBySlug.get(x))
+    .map((u) => bridgeIndex.find(u))
     .filter((p): p is Person => p !== undefined && p.id !== target.id);
 
   const targetIds = new Set(target.affiliations.map((a) => a.entityId));
@@ -298,6 +300,8 @@ for (const s of withTeam) {
   }
 }
 
+for (const line of targetIndex.report('stage-2 target join')) lap(`  ${line}`);
+for (const line of bridgeIndex.report('stage-2 bridge join')) lap(`  ${line}`);
 lap(`attempted ${attempted} targets with a team slice: ${new Set(found.map((f) => f.url)).size} newly reachable, ${noBridge} still not`);
 lap(`  of the ${noBridge} failures:`);
 lap(`    ${diag.noneTouchOurSide} had NO bridge touching our side      <- a bigger slice could help`);
@@ -320,7 +324,7 @@ if (belowFloorScores.length > 0) {
 // downstream can even show a bridge's LinkedIn url — the one thing needed to act on the
 // lead. `savePeople` pins `internal`, so writing these as external cannot demote one of
 // our own.
-savePeople(db, [...bridgesBySlug.values(), ...targetsBySlug.values()]);
+savePeople(db, [...bridgesBySlug.values(), ...targetNorm.people]);
 saveEntities(db, [...entityMap.values()]);
 lap(`persisted ${bridgesBySlug.size} bridge(s) and ${entityMap.size} entities`);
 

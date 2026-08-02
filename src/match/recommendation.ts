@@ -1,5 +1,6 @@
 import type { Edge, Person } from '../types.js';
 import type { ScoringConfig } from '../score/config.js';
+import { sameLinkedInIdentity } from '../person-index.js';
 
 /**
  * A LinkedIn recommendation between two people we hold.
@@ -15,8 +16,11 @@ import type { ScoringConfig } from '../score/config.js';
  * Brex roster members were being discarded at the scoring stage after already
  * surviving two field-name bugs in extraction.
  *
- * Matching is by canonical slug on both sides, which is the only identifier a
- * recommendation carries. A person with no slug cannot participate — recording an
+ * Matching goes through `sameLinkedInIdentity` rather than `!==` on raw strings. A slug is the
+ * only identifier a recommendation carries, and a raw comparison fails whenever the two sides
+ * spell it differently — a percent-encoded name, or a profile renamed since the recommendation
+ * was written. That is the same fault that broke five joins elsewhere in this codebase, and it
+ * is most expensive here: a recommendation is the strongest single signal in the system. A person with no slug cannot participate — recording an
  * edge against a name would risk pairing the wrong two people, and a wrong warm
  * intro is worse than a missing one.
  */
@@ -42,11 +46,11 @@ export function findRecommendationEdges(from: Person, to: Person, cfg: ScoringCo
   // received from `from`. Both spellings exist because the two profiles are
   // scraped independently and either side may be the one that lists it.
   for (const r of from.recommendations) {
-    if (r.counterpartySlug !== to.linkedinSlug) continue;
+    if (!sameLinkedInIdentity(r.counterpartySlug, to.linkedinSlug)) continue;
     push(r.direction === 'written' ? 'written' : 'received', r.entityId, r.textPresent);
   }
   for (const r of to.recommendations) {
-    if (r.counterpartySlug !== from.linkedinSlug) continue;
+    if (!sameLinkedInIdentity(r.counterpartySlug, from.linkedinSlug)) continue;
     // Recorded on the other person, so the direction inverts from our champion's
     // point of view.
     push(r.direction === 'written' ? 'received' : 'written', r.entityId, r.textPresent);
