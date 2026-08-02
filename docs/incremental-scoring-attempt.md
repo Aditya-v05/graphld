@@ -88,9 +88,53 @@ unexplained**, and the next step is instrumentation rather than another hypothes
 `shared` company set from both paths and diff it, since that count is the one observable that
 moves with the leads (166 companies fresh, 153 on reuse).
 
-Two things to carry into that work:
+## Found: the run threw away everything it learned about companies
 
-1. Every hypothesis so far has been wrong, and each was disproved by measuring rather than by
-   reasoning. Measure first.
+Three facts compose into it.
+
+`Affiliation` carries no company LinkedIn url — only `Entity.linkedinUrl` does, and those
+urls are read out of the **raw provider payloads** by `companyUrlEntities(targetRaw, …)`.
+Those urls are how the pipeline knows which company pages to fetch. Pages supply headcounts.
+Headcount drives the size factor, which is the widest lever in the model.
+
+And `run-batch` never called `saveEntities`. The 18,702 entities in the store came from
+`index`; only 773 of them had a headcount.
+
+So an incremental run fetched 57 profiles instead of 4,426, `targetRaw` was nearly empty, few
+company urls were discovered, few pages were fetched, few headcounts were learned, sizes fell
+back to priors, and the same people scored differently. **166 shared companies became 153 and
+75 leads became 58.** Not because the people were wrong — the store round-trips them exactly
+— but because everything the run had learned about their EMPLOYERS was discarded at the end
+of it.
+
+This is why the round-trip test passed and every identity check came back clean. The loss was
+never in `Person`.
+
+## The fix, and what it costs
+
+`run-batch` now persists its entity map. Measured, from a store holding 773 headcounts:
+
+| run | entities | with headcount | leads |
+|---|---|---|---|
+| A | 25,780 | 1,000 | 75 |
+| B | 25,782 | 1,016 | **76** |
+| C | 25,783 | 1,020 | 76 |
+| D | 25,784 | 1,025 | 76 |
+
+A→B differs by one row; B→C and C→D are byte-identical. So the run now **converges upward**
+as it accumulates knowledge, rather than being frozen by throwing it away. The extra lead is
+a real one that earlier runs missed for want of a headcount.
+
+The cost is that "a re-run is byte-identical" stops being true across the first transition.
+That property only ever held because the pipeline was amnesiac. Worth stating plainly rather
+than treating the new number as a regression.
+
+Persisting entities is also the precondition for incremental scoring: skipping fetches is
+only safe once the knowledge those fetches produced outlives them.
+
+## Two things to carry into the retry
+
+1. Every hypothesis in this investigation was wrong, and each was disproved by measuring
+   rather than by reasoning. Measure first.
 2. `--rescore` reproducing a fresh run byte-for-byte is the acceptance criterion. It is what
    caught this, and it is cheaper than any amount of care.

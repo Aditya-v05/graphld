@@ -29,7 +29,7 @@ import { findBestPaths } from '../src/path/search.js';
 import { fetchBudget, gateExpansion, investorFundCandidates } from './../src/pipeline/expand.js';
 import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
-import { loadEntities, loadPeople, savePeople } from '../src/store/people.js';
+import { loadEntities, loadPeople, saveEntities, savePeople } from '../src/store/people.js';
 import { openDb } from '../src/store/db.js';
 import { logPrediction, predictionRowsFor } from '../src/store/predictions.js';
 import { loadAliases, normalizeEntityName, parentOf } from '../src/entities.js';
@@ -324,6 +324,28 @@ if (fundIntermediates.length > 0) lap(`scoring with ${fundIntermediates.length} 
  */
 savePeople(db, [...targets, ...fundIntermediates]);
 lap(`persisted ${targets.length} target(s) and ${fundIntermediates.length} intermediate(s)`);
+
+/**
+ * Persist what the run learned about companies.
+ *
+ * This was missing, and it is the reason reusing stored profiles produced a different
+ * answer. Company LinkedIn urls are read out of the RAW provider payloads by
+ * `companyUrlEntities` — an `Affiliation` does not carry one — and those urls are how the
+ * pipeline knows which company pages to fetch. Pages supply headcounts, and headcount
+ * drives the size factor, the widest lever in the model.
+ *
+ * So a run that fetched fewer profiles discovered fewer company urls, fetched fewer pages,
+ * learned fewer headcounts, and scored the same people differently: 166 shared companies
+ * became 153 and 75 leads became 58. Not because the people were wrong — the store
+ * round-trips them exactly — but because everything the run had learned about their
+ * EMPLOYERS was thrown away at the end of it.
+ *
+ * Worth doing on its own terms even without reuse: every run currently re-derives ~1,268
+ * headcount estimates from the model and refetches company pages it already resolved once.
+ */
+saveEntities(db, [...entityMap.values()]);
+const sized = [...entityMap.values()].filter((e) => (e.headcountCurrent ?? null) !== null).length;
+lap(`persisted ${entityMap.size} entities, ${sized} with a headcount`);
 
 // ONE index, every identifier form, and it counts its own misses.
 //
