@@ -352,3 +352,46 @@ describe('estimateSizes — a function slice never exceeds its company', () => {
     expect(estimateSizes([p], entities, NOW, FUNCTION_SHARES)[0]!.affiliations[0]!.sizeEst).toBe(5);
   });
 });
+
+describe('an absorbed company is not aged backwards', () => {
+  // After an acquisition the page is a shell inside the buyer and its headcount stops
+  // describing the company that once existed. Aging it is backwards: the independent company
+  // was almost always LARGER than the remnant, and dividing by a growth rate pushes the
+  // estimate further down.
+  //
+  // This produced the highest-scoring lead in a 4,426-target run. NuView Systems' page reads
+  // "NuView Systems (acquired by Ignite Technologies in July 2014)" with a headcount of 20;
+  // aged back to 2011 that became SEVEN, the smallest bucket and the largest factor in the
+  // system (2.4), and the pair scored 0.92. The model was asked for a historical figure and
+  // declined, as instructed for obscure companies, so nothing caught it.
+  const past = { start: knownAt(2011, 1), end: knownAt(2012, 1) };
+
+  it('leaves the size unknown rather than inventing a tiny company', () => {
+    const entities = new Map<string, Entity>([['c', {
+      id: 'c', kind: 'company', name: 'NuView Systems (acquired by Ignite Technologies in July 2014)',
+      domain: null, headcountCurrent: 20, parentEntityId: null, aliases: [],
+    }]]);
+    const [p] = estimateSizes([person({ affiliations: [affiliation({ entityId: 'c', interval: past })] })], entities, NOW, FUNCTION_SHARES);
+    expect(p!.affiliations[0]!.sizeEst).toBeNull();
+  });
+
+  it('still sizes a CURRENT role there, where today\'s headcount is the right answer', () => {
+    const entities = new Map<string, Entity>([['c', {
+      id: 'c', kind: 'company', name: 'NuView Systems (acquired by Ignite Technologies)',
+      domain: null, headcountCurrent: 20, parentEntityId: null, aliases: [],
+    }]]);
+    const [p] = estimateSizes([person({ affiliations: [affiliation({ entityId: 'c', interval: { start: knownAt(2024, 1), end: currentEnd } })] })], entities, NOW, FUNCTION_SHARES);
+    expect(p!.affiliations[0]!.sizeEst).toBe(20);
+  });
+
+  it('treats "formerly" as a rename and ages it normally', () => {
+    // A rename preserves the organisation and its headcount continuity. "Salesforce Marketing
+    // Cloud (formerly ExactTarget)" is the same people under a new sign.
+    const entities = new Map<string, Entity>([['c', {
+      id: 'c', kind: 'company', name: 'Zillion (formerly HealthFleet, Inc.)',
+      domain: null, headcountCurrent: 200, parentEntityId: null, aliases: [],
+    }]]);
+    const [p] = estimateSizes([person({ affiliations: [affiliation({ entityId: 'c', interval: past })] })], entities, NOW, FUNCTION_SHARES);
+    expect(p!.affiliations[0]!.sizeEst).not.toBeNull();
+  });
+});

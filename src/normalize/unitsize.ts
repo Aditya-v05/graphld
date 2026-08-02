@@ -85,6 +85,27 @@ export function estimateHeadcountThen(now: number | null, yearsAgo: number | nul
   return Math.max(MIN_HEADCOUNT, Math.round(aged));
 }
 
+/**
+ * A company page whose NAME declares the company was absorbed.
+ *
+ * After an acquisition the page becomes a shell inside the buyer, and its headcount stops
+ * describing the company that once existed. Aging that number backwards is then not merely
+ * imprecise, it is backwards: the independent company was almost always LARGER than the
+ * remnant, and dividing by a growth rate pushes the estimate further down.
+ *
+ * This produced the single highest-scoring lead in a 4,426-target run. NuView Systems' page
+ * reads "NuView Systems (acquired by Ignite Technologies in July 2014)", carries a headcount
+ * of 20 and a domain of ignitetech.com. Aged back to 2011 that became SEVEN people, which
+ * lands in the smallest size bucket and takes the largest factor in the system — 2.4. The
+ * pair scored 0.92 on it. The model was asked for a historical figure and declined, exactly
+ * as instructed for obscure companies, so nothing could catch it.
+ *
+ * "formerly" is deliberately NOT here. A rename preserves the organisation and its headcount
+ * continuity; "Salesforce Marketing Cloud (formerly ExactTarget)" is the same people under a
+ * new sign.
+ */
+const ABSORBED_RE = /\b(?:acquired|acquisition|now part of|a division of)\b/i;
+
 function hasNarrowCeiling(kind: EntityKind): boolean {
   return NARROW_KINDS.has(kind);
 }
@@ -128,6 +149,14 @@ function estimateAffiliationSize(
   if (baseHeadcount === null) return affiliation;
 
   const yearsAgo = endedYearsAgo(affiliation.interval, now);
+
+  // An absorbed company's current headcount describes the remnant, not the company somebody
+  // actually worked at. Refusing to age it leaves the size unknown, which scoring already
+  // treats as uncertainty and prices conservatively — the right answer when the true figure
+  // is unknowable and the error would otherwise run toward "tiny company, maximum factor".
+  const absorbedName = ABSORBED_RE.test(entity?.name ?? '') || ABSORBED_RE.test(parentEntity?.name ?? '');
+  if (absorbedName && yearsAgo !== null && yearsAgo > 0) return affiliation;
+
   const aged = estimateHeadcountThen(baseHeadcount, yearsAgo);
   if (aged === null) return affiliation;
 
