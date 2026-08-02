@@ -558,6 +558,7 @@ function buildAffiliations(
   if (volunteering.length > 0) suppliedFields.push('volunteering');
 
   const artifactSections: Array<[unknown[], ArtifactKind, string]> = [
+
     [toArray(acc.publications(o)), 'publication', 'publications'],
     [toArray(acc.patents(o)), 'patent', 'patents'],
     [toArray(acc.projects(o)), 'project', 'projects'],
@@ -568,6 +569,24 @@ function buildAffiliations(
       const title = acc.artifactTitle(a);
       if (!title) continue;
       const identifier = acc.artifactIdentifier(a);
+      // A generic project name is a CATEGORY, not a shared piece of work.
+      //
+      // An artifact edge is scored as a floor and bypasses the entire multiplier chain — no
+      // size, duration or gap discount can touch it — because two people who built something
+      // together did so on purpose. That reasoning fails completely when the "something" is
+      // called "Portfolio Website", which every developer has one of.
+      //
+      // Measured: this produced the TOP-RANKED lead of a 4,405-target run at 0.75. Shlok
+      // Chaudhari built a React portfolio in Jun 2025; Haramrit Khurana built his own,
+      // hosted at haramrit09k.github.io, from Jan 2021. Different years, different
+      // descriptions, his own GitHub Pages link. They have never met, and no downstream
+      // factor could have argued the score down.
+      //
+      // Patents and publications are exempt: their titles are specific by nature, and the
+      // one real artifact in that run was a patent called "Systems and methods for a
+      // community-based e-consultant brokerage". An identifier — a patent number — also
+      // exempts, since it names one specific thing.
+      if (kind === 'project' && identifier === null && !isSpecificArtifactTitle(title)) continue;
       const entityId = resolveEntityId('artifact', { name: identifier ?? title }, opts.aliases);
       const at = parseEndpoint(acc.artifactDate(a));
       affiliations.push({
@@ -588,6 +607,35 @@ function buildAffiliations(
   }
 
   return affiliations;
+}
+
+/**
+ * Project titles that name a CATEGORY of work rather than one piece of it.
+ *
+ * Every developer has a portfolio site and a capstone project. Matching two people on such a
+ * title asserts they collaborated, and an artifact edge cannot be argued down by any other
+ * factor, so the assertion stands unchallenged at 0.75.
+ *
+ * Deliberately a blocklist rather than a length or word-count rule: "Kubestr" is one word and
+ * a real shared project, while "Machine Learning Project" is three words and a category. What
+ * separates them is whether the title NAMES something.
+ */
+const GENERIC_ARTIFACT_TITLES: ReadonlySet<string> = new Set([
+  'portfolio website', 'portfolio', 'personal website', 'personal portfolio', 'my portfolio',
+  'portfolio site', 'resume website', 'personal site', 'my website', 'website',
+  'capstone project', 'capstone', 'final year project', 'final project', 'senior project',
+  'side project', 'side projects', 'personal project', 'personal projects', 'hobby project',
+  'thesis', 'bachelor thesis', 'master thesis', "master's thesis", 'dissertation',
+  'machine learning project', 'data science project', 'web development project',
+  'todo app', 'to do app', 'chat app', 'weather app', 'calculator', 'blog',
+  'e-commerce website', 'ecommerce website', 'landing page', 'various projects',
+]);
+
+/** True when a project title names one specific piece of work rather than a category. */
+export function isSpecificArtifactTitle(title: string): boolean {
+  const t = title.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.!]+$/, '');
+  if (t === '') return false;
+  return !GENERIC_ARTIFACT_TITLES.has(t);
 }
 
 /** What `normalizeHarvestProfiles` did with a batch: the people it built, plus what it had to throw away. */

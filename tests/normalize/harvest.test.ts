@@ -196,7 +196,7 @@ describe('normalizeHarvestProfile — organizations, artifacts, recommendations'
       name: 'An Inventor',
       publications: [{ title: 'A Paper on Graphs' }],
       patents: [{ title: 'Widget Improvement', patentNumber: 'US1234567B2' }],
-      projects: [{ title: 'Side Project' }],
+      projects: [{ title: 'Kubestr' }],
     };
     const p = await normalizeHarvestProfile(raw, opts());
     const artifacts = p.affiliations.filter((a) => a.entityKind === 'artifact');
@@ -491,5 +491,43 @@ describe('normalizeHarvestProfiles — placeholder employers', () => {
     // "Independent Bank" is a bank; only an exact normalized match is a placeholder.
     const affs = await affsFor('Independent Bank Group');
     expect(affs.some((a) => a.entityNameRaw === 'Independent Bank Group')).toBe(true);
+  });
+});
+
+describe('generic project titles are not shared artifacts', () => {
+  // An artifact edge is a FLOOR and bypasses the whole multiplier chain — no size, duration or
+  // gap discount can touch it — because two people who built something together did so on
+  // purpose. That reasoning collapses when the "something" is called "Portfolio Website".
+  //
+  // Measured: this produced the TOP-RANKED lead of a 4,405-target run at 0.75. One person built
+  // a React portfolio in Jun 2025; the other built his own, at his own GitHub Pages, from Jan
+  // 2021. Different years, different descriptions. They have never met, and nothing downstream
+  // could argue the score down.
+  it.each([
+    'Portfolio Website', 'portfolio website', 'Personal Website', 'Capstone Project',
+    'Side Project', 'Thesis', 'Machine Learning Project', 'Todo App',
+  ])('drops %s', async (title) => {
+    const p = await normalizeHarvestProfile({ linkedinUrl: 'https://www.linkedin.com/in/x', name: 'X', projects: [{ title }] }, opts());
+    expect(p.affiliations.filter((a) => a.entityKind === 'artifact')).toHaveLength(0);
+  });
+
+  it.each(['Kubestr', 'Tenant Lifecycle K8s Controller', 'Apache Kafka', 'Project Loom'])(
+    'keeps %s, which names something', async (title) => {
+      const p = await normalizeHarvestProfile({ linkedinUrl: 'https://www.linkedin.com/in/x', name: 'X', projects: [{ title }] }, opts());
+      expect(p.affiliations.filter((a) => a.entityKind === 'artifact')).toHaveLength(1);
+    });
+
+  it('keeps a generic title when the artifact carries an identifier', async () => {
+    // A patent number names one specific thing, whatever the title says.
+    const p = await normalizeHarvestProfile(
+      { linkedinUrl: 'https://www.linkedin.com/in/x', name: 'X', patents: [{ title: 'Website', patentNumber: 'US1234567B2' }] }, opts());
+    expect(p.affiliations.filter((a) => a.entityKind === 'artifact')).toHaveLength(1);
+  });
+
+  it('never drops a patent or publication for a generic-sounding title', async () => {
+    // Their titles are specific by nature, and the guard is scoped to projects only.
+    const p = await normalizeHarvestProfile(
+      { linkedinUrl: 'https://www.linkedin.com/in/x', name: 'X', publications: [{ title: 'Thesis' }] }, opts());
+    expect(p.affiliations.filter((a) => a.entityKind === 'artifact')).toHaveLength(1);
   });
 });
