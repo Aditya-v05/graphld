@@ -42,24 +42,6 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 CREATE INDEX IF NOT EXISTS predictions_target ON predictions(target_person_id);
 CREATE INDEX IF NOT EXISTS predictions_created ON predictions(created_at);
-
--- Which targets have already been scored, and under exactly what.
---
--- The batch driver used to recompute everything on every run: refetching 4,426 profiles
--- and re-deriving 743,568 pairs whether or not an input had moved. A score depends on the
--- target's profile, our roster and the scoring config and on nothing else, so a digest of
--- those three says whether stored predictions still stand. See src/pipeline/incremental.ts
--- for what the key deliberately does not cover.
-CREATE TABLE IF NOT EXISTS scored (
-  score_key         TEXT PRIMARY KEY,
-  target_person_id  TEXT NOT NULL,
-  config_version    TEXT NOT NULL,
-  scored_at         TEXT NOT NULL,
-  -- Zero is a real answer: this target was scored and no path cleared the floor. Without
-  -- it every unreachable target would be rescored on every run, which is 98% of them.
-  path_count        INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS scored_target ON scored(target_person_id);
 `;
 
 /**

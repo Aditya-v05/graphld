@@ -31,10 +31,7 @@ import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
 import { loadEntities, loadPeople, savePeople } from '../src/store/people.js';
 import { openDb } from '../src/store/db.js';
-import {
-  latestPredictionsFor, loadScoredKeys, logPrediction, predictionRowsFor, scoredWriter,
-} from '../src/store/predictions.js';
-import { planReuse, rosterFingerprint, scoreKey } from '../src/pipeline/incremental.js';
+import { logPrediction, predictionRowsFor } from '../src/store/predictions.js';
 import { loadAliases, normalizeEntityName, parentOf } from '../src/entities.js';
 import { PersonIndex } from '../src/person-index.js';
 import { loadAppConfig, requireEnv } from '../src/config.js';
@@ -74,10 +71,6 @@ const expandFunds = process.argv.includes('--funds');
 // too-small shared employer scores too high, the aged figure inflates every historical edge.
 // `--aged-sizes` restores the old behaviour for comparison.
 const useHistorical = !process.argv.includes('--aged-sizes');
-// Recompute everything, ignoring what is already stored. The incremental key covers the
-// target's profile, our roster and the config version — it does NOT cover entity sizes,
-// which sit behind the disk cache, so this is the escape hatch when those have moved.
-const forceRescore = process.argv.includes('--rescore');
 
 const t0 = Date.now();
 const lap = (msg: string): void => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`);
@@ -157,45 +150,8 @@ lap(
 // Batching cuts start fees; concurrency cuts wall-clock. Both apply — see pool.ts for why
 // the "Apify queues concurrent runs" note was wrong for this account.
 phase('load_targets');
-
-/**
- * Decide what actually has to be done before doing any of it.
- *
- * A score is a function of the target's profile, our roster and the scoring config. This
- * asks, per target, whether all three are unchanged since it was last scored — and if so
- * skips both the fetch and the scoring. Previously every run redid all of it regardless,
- * which on a warm cache is 41 seconds of recomputation and on a cold one is two hours and
- * real money spent re-deriving an answer already in the database.
- */
-const storedExternal = new Map<string, Person>();
-for (const p of loadPeople(db, 'external')) storedExternal.set(p.id, p);
-const fingerprint = rosterFingerprint(internalRaw);
-const scoredKeys = loadScoredKeys(db);
-const preIndex = new PersonIndex<Person>();
-for (const p of storedExternal.values()) preIndex.add(p, p);
-
-const plan = planReuse(sample, {
-  idOf: (r) => preIndex.find(r.linkedinUrl)?.id ?? null,
-  storedProfile: (id) => storedExternal.get(id),
-  scoredKeys,
-  configVersion: cfg.version,
-  rosterFingerprint: fingerprint,
-  now,
-  ttlDays: app.ttlDays,
-  force: forceRescore,
-});
-lap(
-  `plan: ${plan.reuse.length} reusable, ${plan.rescore.length} to score, ` +
-  `${plan.skipFetch.size} already held (roster ${fingerprint}, config ${cfg.version})`,
-);
-
-// Only fetch what is genuinely missing or stale.
-const toFetch = sample.filter((r) => {
-  const id = preIndex.find(r.linkedinUrl)?.id;
-  return id === undefined || !plan.skipFetch.has(id);
-});
-const batches = chunk(toFetch.map((r) => r.linkedinUrl), batchSize);
-lap(`fetching ${toFetch.length} profile(s) in ${batches.length} batches, ${concurrency} at a time`);
+const batches = chunk(sample.map((r) => r.linkedinUrl), batchSize);
+lap(`fetching ${sample.length} profiles in ${batches.length} batches, ${concurrency} at a time`);
 let done = 0;
 const rawBatches = await mapLimit(batches, concurrency, async (urls) => {
   const out = await harvest.profiles(urls).catch((e: unknown) => {
@@ -218,14 +174,7 @@ lap(`fetched ${targetRaw.length} profile records`);
 const targetNorm = await normalizeHarvestProfiles(targetRaw, {
   side: 'external', aliases, llm, fetchedAt,
 });
-// Everything held plus everything just fetched. A stored profile that was skipped still has
-// to reach scoring — it was skipped because it is already good, not because it is unwanted.
-const heldProfiles = [...storedExternal.values()].filter((p) => plan.skipFetch.has(p.id));
-targetNorm.people = [...targetNorm.people, ...heldProfiles];
-lap(
-  `normalized ${targetNorm.people.length} targets ` +
-  `(${heldProfiles.length} reused from the store, ${targetNorm.skipped} provider failures)`,
-);
+lap(`normalized ${targetNorm.people.length} targets (${targetNorm.skipped} provider failures)`);
 
 // ---- size the companies that appear on BOTH sides ----
 //
@@ -351,23 +300,12 @@ const correct = (people: Person[]): Person[] =>
 const internal = applyHistoricalRatios(estimateSizes(
   correct(canonicalizeCompanyIds(internalRaw, canonicalIds)), entityMap, now, cfg.entity.functionShare,
 ), historicalRatios);
-/**
- * Canonical ids, no sizes. This is what gets stored.
- *
- * Sizing is DERIVED — from the entity table, the config, and how long ago the span ended —
- * so it is a property of a run, not of a person. Storing a sized person and reusing it next
- * run puts it through `applyHistoricalRatios` a second time, which multiplies `sizeEst`
- * again: companies look bigger, the size factor collapses, and leads fall below the floor.
- * Measured, when this was wrong: 75 leads became 31.
- */
-const targetsCanonical = canonicalizeCompanyIds(targetNorm.people, canonicalIds);
 const targets = applyHistoricalRatios(estimateSizes(
-  correct(targetsCanonical), entityMap, now, cfg.entity.functionShare,
+  correct(canonicalizeCompanyIds(targetNorm.people, canonicalIds)), entityMap, now, cfg.entity.functionShare,
 ), historicalRatios);
 
-const fundCanonical = canonicalizeCompanyIds(fundPeople, canonicalIds);
 const fundIntermediates = fundPeople.length === 0 ? [] : applyHistoricalRatios(estimateSizes(
-  correct(fundCanonical), entityMap, now, cfg.entity.functionShare,
+  correct(canonicalizeCompanyIds(fundPeople, canonicalIds)), entityMap, now, cfg.entity.functionShare,
 ), historicalRatios);
 if (fundIntermediates.length > 0) lap(`scoring with ${fundIntermediates.length} fund intermediate(s)`);
 
@@ -384,8 +322,8 @@ if (fundIntermediates.length > 0) lap(`scoring with ${fundIntermediates.length} 
  * externals here cannot repeat the conversion that once turned one of our own investors
  * into a target and collapsed his edge from 0.85 to 0.34.
  */
-savePeople(db, [...targetsCanonical, ...fundCanonical]);
-lap(`persisted ${targetsCanonical.length} target(s) and ${fundCanonical.length} intermediate(s), unsized`);
+savePeople(db, [...targets, ...fundIntermediates]);
+lap(`persisted ${targets.length} target(s) and ${fundIntermediates.length} intermediate(s)`);
 
 // ONE index, every identifier form, and it counts its own misses.
 //
@@ -421,39 +359,9 @@ const accounting = {
 let scored = 0;
 phase('scoring');
 
-const reuseSet = new Set(plan.reuse);
-let reused = 0;
-const scoredAt = new Date().toISOString();
-const markScored = scoredWriter(db);
-
 for (const row of sample) {
   const target = index.find(row.linkedinUrl);
   if (target === undefined) { accounting.unmatched.push(row.linkedinUrl); continue; }
-
-  /**
-   * Nothing this target's score depends on has moved, so read the answer instead of
-   * deriving it again. `latestPredictionsFor` takes only the most recent batch — the table
-   * is an append-only log, and taking the whole history would resurrect every score the
-   * target ever had.
-   */
-  if (reuseSet.has(row)) {
-    reused += 1;
-    const stored = latestPredictionsFor(db, target.id);
-    if (stored.length === 0) { accounting.noOverlap.push(row.linkedinUrl); continue; }
-    accounting.reachable += 1;
-    if (timing.foundAt[target.id] === undefined) timing.foundAt[target.id] = since();
-    for (const r of stored) {
-      const path: Path = { score: r.score, edges: JSON.parse(r.edgesJson) as Edge[] };
-      const champion = path.edges[0]?.fromPersonId;
-      if (champion === undefined) continue;
-      hits.push({
-        row, target, score: r.score, championId: champion,
-        rendered: renderPath(path, names), path,
-      });
-    }
-    continue;
-  }
-
   scored += 1;
 
   // One hop: no intermediates, so every path is a single edge from one of our people.
@@ -463,19 +371,6 @@ for (const row of sample) {
     // introduction first. Without them this is strictly direct.
     maxHops: fundIntermediates.length > 0 ? 2 : 1,
   });
-  // Record the attempt whatever it produced. "Scored, found nothing" is a real result and
-  // covers 98% of a target list — without storing it, almost every target is redone forever.
-  markScored({
-    scoreKey: scoreKey({
-      targetId: target.id, targetFetchedAt: target.fetchedAt,
-      configVersion: cfg.version, rosterFingerprint: fingerprint,
-    }),
-    targetPersonId: target.id,
-    configVersion: cfg.version,
-    scoredAt,
-    pathCount: paths.length,
-  });
-
   if (paths.length === 0) { accounting.noOverlap.push(row.linkedinUrl); continue; }
 
   const ranked = rankPaths(paths, {
@@ -502,10 +397,7 @@ for (const row of sample) {
 }
 
 const near = accounting.belowFloor.filter((b) => b.best >= app.displayFloor / 2).length;
-lap(
-  `scored ${scored}, reused ${reused}, of ${sample.length} sampled ` +
-  `(${accounting.unmatched.length} unmatched, ${targetNorm.skipped} provider failures)`,
-);
+lap(`scored ${scored} of ${sample.length} sampled (${accounting.unmatched.length} unmatched, ${targetNorm.skipped} provider failures)`);
 // An unmatched row is a target we PAID to fetch and then failed to tie back to its CSV
 // entry, so it is silently absent from every count that follows. Naming a few makes the
 // cause diagnosable instead of a mystery number.
