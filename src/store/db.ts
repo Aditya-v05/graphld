@@ -24,6 +24,23 @@ CREATE TABLE IF NOT EXISTS entities (
   doc TEXT NOT NULL
 );
 
+-- Which company id each spelling collapses to.
+--
+-- Derived, but derived from something a run only sees by accident: company pages, fetched
+-- because a url turned up in a raw profile payload. A run that skips profile fetches finds
+-- fewer pages, builds a different mapping, and renames entities underneath everything else
+-- — 837 people came out with different entity ids that way, which is enough to move the
+-- final answer. Persisting it makes the mapping a property of what we have learned rather
+-- than of what this particular run happened to fetch.
+--
+-- First claim wins, and stored claims win over new ones, which is the same rule
+-- companyCanonicalIds applies within a run: two companies sharing a spelling is a
+-- collision to leave alone, not to re-decide every time.
+CREATE TABLE IF NOT EXISTS canonical_ids (
+  from_id TEXT PRIMARY KEY,
+  to_id   TEXT NOT NULL
+);
+
 -- The one table with real structure: it exists to be queried later, once
 -- outcome labels finally have something to join against. See
 -- src/store/predictions.ts for why every edge, including its factor values,

@@ -148,8 +148,10 @@ Progress against it, measured each time rather than argued:
 | + entities persisted, people stored sized | 32 | 76 |
 | + people stored as normalised (unsized, uncanonicalised) | 75 | 61 |
 | + people reordered into sample order | 75 | 53 |
+| + canonical mapping persisted | **76** | **8** |
 
-Fresh gives 76.
+Fresh gives 76. The last 8 differ only in displayed size, for three companies — see below
+for why that still blocks.
 
 ### What the instruments showed
 
@@ -164,6 +166,39 @@ finally located it — every earlier round was a hypothesis, and every hypothesi
   affiliations is easily enough to move leads across the display floor. An earlier reading of
   "0.35% on one row" badly understated it, because only one row had been looked at.
 - And **837 carried different entity IDS**, which is a separate cause.
+
+### Persisting the canonical mapping
+
+`canonical_ids` is now a table, seeded into each run and added to rather than rebuilt. First
+claim wins, and a stored claim wins over a new one — the same rule `companyCanonicalIds`
+applies within a run.
+
+That closed the entity-id half. `--rescore` now yields **76 leads, matching fresh**, with
+every score, rank, band, champion and target byte-identical, and 8 of 76 rows differing.
+
+### Why 8 rows still differ, and why that is not "cosmetic"
+
+Only three columns move: `hop1_size`, `hop1_size_basis`, `full_evidence`. They move for three
+companies — Cognizant, Nuance Communications, GE Digital — and the cause is the last
+remaining order-dependence, `fillHistoricalSizes` assigning `ratios.set(entityId, …)` once per
+affiliation with last writer winning.
+
+It is tempting to call that a provenance nit, because the scores are identical. They are
+identical for a bad reason. Nuance renders at 3,900 on one path and 7,766 on the other, and
+**both fall inside the `max = 8000` bucket of the size ladder**, so both map to factor 0.45.
+The ladder is coarse enough to absorb a 2x disagreement. A pair straddling a boundary would
+not be absorbed, and nothing about the current data guarantees one will not.
+
+So the acceptance criterion is **not met**, and reuse stays off.
+
+### The last step, and what it costs
+
+Making the ratio deterministic is the fix, and it is a scoring decision rather than a
+tidy-up: whichever rule is chosen changes some sizes, because today's answer is "whatever
+came last". Taking the maximum was tried and moved 75 leads to 62. A rule picking, say, the
+affiliation with the earliest interval start (tie-broken on ids) would be reproducible and
+defensible, but it needs a measured before/after and a decision about which correction is
+actually right — not a silent change.
 
 ### What remains, precisely
 

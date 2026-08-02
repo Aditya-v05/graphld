@@ -122,3 +122,30 @@ export function loadEntity(db: Db, id: string): Entity | null {
     | undefined;
   return row ? (JSON.parse(row.doc) as Entity) : null;
 }
+
+/**
+ * The company-id mapping learned so far.
+ *
+ * See the `canonical_ids` table comment for why this is persisted rather than rebuilt: the
+ * mapping is derived from company pages, and which pages a run sees depends on which
+ * profiles it fetched — so rebuilding it from scratch makes entity identity depend on fetch
+ * volume rather than on the companies themselves.
+ */
+export function loadCanonicalIds(db: Db): Map<string, string> {
+  const rows = db.prepare('SELECT from_id, to_id FROM canonical_ids').all() as
+    { from_id: string; to_id: string }[];
+  return new Map(rows.map((r) => [r.from_id, r.to_id]));
+}
+
+/** Insert only what is new. An existing claim is never re-decided. */
+export function saveCanonicalIds(db: Db, ids: ReadonlyMap<string, string>): number {
+  const stmt = db.prepare(
+    'INSERT INTO canonical_ids (from_id, to_id) VALUES (?, ?) ON CONFLICT(from_id) DO NOTHING',
+  );
+  let added = 0;
+  const all = db.transaction((entries: [string, string][]) => {
+    for (const [from, to] of entries) added += stmt.run(from, to).changes;
+  });
+  all([...ids.entries()]);
+  return added;
+}

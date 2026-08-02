@@ -29,7 +29,9 @@ import { findBestPaths } from '../src/path/search.js';
 import { fetchBudget, gateExpansion, investorFundCandidates } from './../src/pipeline/expand.js';
 import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
-import { loadEntities, loadPeople, saveEntities, savePeople } from '../src/store/people.js';
+import {
+  loadCanonicalIds, loadEntities, loadPeople, saveCanonicalIds, saveEntities, savePeople,
+} from '../src/store/people.js';
 import { planReuse, rosterFingerprint } from '../src/pipeline/incremental.js';
 import { openDb } from '../src/store/db.js';
 import { logPrediction, predictionRowsFor } from '../src/store/predictions.js';
@@ -286,14 +288,23 @@ for (const [id, e] of targetUrls) {
   else if ((existing.linkedinUrl ?? null) === null) entityMap.set(id, { ...existing, linkedinUrl: e.linkedinUrl ?? null });
 }
 
-const canonicalIds = new Map<string, string>();
+/**
+ * Seeded from the store, so entity identity does not depend on how many profiles this run
+ * happened to fetch. New spellings are added below; an existing claim is never re-decided.
+ */
+const canonicalIds = loadCanonicalIds(db);
+if (canonicalIds.size > 0) lap(`canonical ids: ${canonicalIds.size} known from earlier runs`);
 if (sharedUrls.length > 0) {
   lap(`resolving ${sharedUrls.length} company page(s) shared by both sides`);
   const pageBatches = chunk([...new Set(sharedUrls)].sort(), 10);
   const pages = (await mapLimit(pageBatches, concurrency, (urls) =>
     harvest.companyDetails(urls).catch(() => [] as unknown[]))).flat();
   const fromPages = companyEntities(pages, aliases);
-  for (const [from, to] of companyCanonicalIds(pages, aliases)) canonicalIds.set(from, to);
+  // First claim wins, matching `companyCanonicalIds`' own rule and keeping the stored
+  // mapping stable across runs.
+  for (const [from, to] of companyCanonicalIds(pages, aliases)) {
+    if (!canonicalIds.has(from)) canonicalIds.set(from, to);
+  }
   for (const [id, e] of applyApolloCounts(fromPages, new Map())) {
     const existing = entityMap.get(id);
     entityMap.set(id, existing === undefined ? e : {
@@ -431,6 +442,8 @@ lap(`persisted ${targetNorm.people.length} target(s) and ${fundPeople.length} in
  * Worth doing on its own terms even without reuse: every run currently re-derives ~1,268
  * headcount estimates from the model and refetches company pages it already resolved once.
  */
+const newIds = saveCanonicalIds(db, canonicalIds);
+lap(`persisted canonical ids: ${canonicalIds.size} total, ${newIds} new`);
 saveEntities(db, [...entityMap.values()]);
 const sized = [...entityMap.values()].filter((e) => (e.headcountCurrent ?? null) !== null).length;
 lap(`persisted ${entityMap.size} entities, ${sized} with a headcount`);
