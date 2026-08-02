@@ -89,6 +89,30 @@ export class Ignition {
   }
 
   /**
+   * Return to a cold shell so a run can be watched again.
+   *
+   * Without this a second replay rendered nothing at all, and the failure was silent in the
+   * worst way: `finishRun` leaves `fading` true and `fade` at zero, so `active` reports
+   * false, the animation loop never starts, and the dust material sits at zero opacity.
+   * Every individual piece was behaving correctly — the object simply had no way back to
+   * its starting state, which is easy to miss when the happy path is only ever run once.
+   */
+  reset(): void {
+    this.flights.length = 0;
+    this.nextDust = 0;
+    this.fading = false;
+    this.fade = 1;
+    const mat = this.points.material as THREE.PointsMaterial;
+    mat.opacity = 0.55;
+    const colourAttr = this.geom.getAttribute('color') as THREE.BufferAttribute;
+    for (let i = 0; i < this.count; i += 1) {
+      colourAttr.setXYZ(i, this.cold.r, this.cold.g, this.cold.b);
+    }
+    colourAttr.needsUpdate = true;
+    this.points.visible = false;
+  }
+
+  /**
    * Claim a dust point and begin flying `nodeId` from it to `to`.
    *
    * The claimed point is spent — the shell shrinks by one as each path is found, which is

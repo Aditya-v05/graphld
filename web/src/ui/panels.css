@@ -246,3 +246,8 @@
   color: var(--ink-3); font-size: 11.5px; cursor: pointer; font-family: inherit;
   text-decoration: underline; }
 .seed-link:hover { color: var(--sage); }
+
+.transport { display: flex; gap: 6px; align-items: center; margin-left: 10px; }
+.replay.ghost { background: rgba(168,150,117,.16); color: var(--ink-2);
+  border-color: var(--edge); }
+.replay.ghost:hover { background: rgba(168,150,117,.28); }

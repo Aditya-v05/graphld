@@ -29,11 +29,25 @@ export interface RunEstimate {
   estimatedMinutes: number;
 }
 
+/**
+ * A live subscription.
+ *
+ * `pause`/`play` are optional because they are honest only for a REPLAY. You cannot pause a
+ * run that is happening — you can pause your view of a recording of one. The HTTP
+ * implementation will omit them rather than pretend.
+ */
+export interface RunSubscription {
+  stop(): void;
+  play?(): void;
+  pause?(): void;
+  toggle?(): void;
+  isPaused?(): boolean;
+}
+
 export interface GraphldApi {
   resolveCompany(input: { name: string; linkedinUrl: string }): Promise<ResolvedCompany>;
   estimateRun(input: { orgId: string; targetCount: number }): Promise<RunEstimate>;
   startRun(input: { orgId: string; targetCount: number }): Promise<{ runId: string }>;
   getGraph(runId: string): Promise<GraphPayload>;
-  /** Returns an unsubscribe function. */
-  subscribe(runId: string, onEvent: (e: RunEvent) => void): () => void;
+  subscribe(runId: string, onEvent: (e: RunEvent) => void): RunSubscription;
 }

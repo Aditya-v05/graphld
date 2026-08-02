@@ -1,6 +1,6 @@
 import type { GraphPayload, RunEvent } from '@core/web/payload.js';
-import type { GraphldApi, ResolvedCompany, RunEstimate } from './client.js';
-import { parseEventLines, replay } from '../run/player.js';
+import type { GraphldApi, ResolvedCompany, RunEstimate, RunSubscription } from './client.js';
+import { parseEventLines, replay, type ReplayHandle } from '../run/player.js';
 
 /**
  * Reads what `scripts/export-web-fixtures.ts` wrote. Served at `/fixtures` by a dev-server
@@ -51,9 +51,15 @@ export class FixtureApi implements GraphldApi {
    * unmount before slow networks finish and an unsubscribe you cannot call yet is not one.
    * A cancellation that lands mid-fetch prevents the replay from ever starting.
    */
-  subscribe(_runId: string, onEvent: (e: RunEvent) => void): () => void {
+  subscribe(
+    _runId: string,
+    onEvent: (e: RunEvent) => void,
+    onStateChange?: (paused: boolean) => void,
+  ): RunSubscription {
     let cancelled = false;
-    let stopReplay: (() => void) | null = null;
+    let handle: ReplayHandle | null = null;
+    /** Honoured when the recording finishes loading, if play was pressed before then. */
+    let wantedPlaying = false;
 
     void fetch('/fixtures/events.jsonl')
       .then(async (res) => {
@@ -62,18 +68,26 @@ export class FixtureApi implements GraphldApi {
       })
       .then((text) => {
         if (cancelled) return;
-        stopReplay = replay(parseEventLines(text), onEvent, {
+        handle = replay(parseEventLines(text), onEvent, {
           targetMs: this.replaySeconds * 1000,
+          ...(onStateChange === undefined ? {} : { onStateChange }),
         });
+        if (wantedPlaying) handle.play();
       })
       .catch((e: unknown) => {
         if (cancelled) return;
         onEvent({ t: 0, type: 'error', message: String(e), fatal: true });
       });
 
-    return () => {
-      cancelled = true;
-      stopReplay?.();
+    return {
+      stop: () => { cancelled = true; handle?.stop(); },
+      play: () => { wantedPlaying = true; handle?.play(); },
+      pause: () => { wantedPlaying = false; handle?.pause(); },
+      toggle: () => {
+        if (handle === null) { wantedPlaying = !wantedPlaying; return; }
+        handle.toggle();
+      },
+      isPaused: () => handle?.isPaused() ?? !wantedPlaying,
     };
   }
 }

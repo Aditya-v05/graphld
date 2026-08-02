@@ -323,7 +323,16 @@ export class Constellation {
    */
   startLiveRun(): void {
     this.revealed = new Set();
+    // Reset first: a second replay must start from a cold shell, not from wherever the
+    // previous one left the dust.
+    this.ignition.reset();
     this.ignition.reveal();
+    // Park every target back at its destination so a re-run does not inherit stale
+    // mid-flight positions from the last one.
+    for (const [id, sprite] of this.sprites) {
+      const p = this.positions.get(id);
+      if (p !== undefined) sprite.position.set(p.x, p.y, p.z);
+    }
     this.applyEmphasis(this.lastEmphasis);
     this.tick();
   }

@@ -3,7 +3,7 @@ import type { GraphPayload } from '@core/web/payload.js';
 import { visibleLeadIds } from '@core/web/graph-data.js';
 import { activeLeadFor, emphasisFor } from '@core/web/highlight.js';
 import { INITIAL_RUN_STATE, progressFraction, reduce, type RunState } from '@core/web/run-state.js';
-import type { ResolvedCompany } from './api/client.js';
+import type { ResolvedCompany, RunSubscription } from './api/client.js';
 import { FixtureApi } from './api/fixtureApi.js';
 import { Onboarding } from './ui/Onboarding.js';
 import { EstimateGate } from './ui/EstimateGate.js';
@@ -117,7 +117,8 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
   const graph = useRef<Constellation | null>(null);
   const [ready, setReady] = useState(false);
   const [run, setRun] = useState<RunState | null>(null);
-  const stopReplay = useRef<(() => void) | null>(null);
+  const [paused, setPaused] = useState(true);
+  const sub = useRef<RunSubscription | null>(null);
 
   const hoveredNodeId = useUi((s) => s.hoveredNodeId);
   const hoveredLeadId = useUi((s) => s.hoveredLeadId);
@@ -199,29 +200,60 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
   const startReplay = (): void => {
     const c = graph.current;
     if (c === null) return;
-    stopReplay.current?.();
+    sub.current?.stop();
     pin(null);
 
     const targetByLead = new Map(payload.leads.map((l) => [l.id, l.targetId]));
     let state = INITIAL_RUN_STATE;
     setRun(state);
+    setPaused(true);
     c.startLiveRun();
 
-    stopReplay.current = api.subscribe(payload.run.id, (e) => {
-      state = reduce(state, e);
-      setRun(state);
-      for (const leadId of state.justFound) {
-        const targetId = targetByLead.get(leadId);
-        if (targetId !== undefined) c.revealLead(leadId, targetId);
-      }
-      if (state.stage === 'complete' || state.stage === 'failed') c.finishRun();
-    });
+    sub.current = api.subscribe(
+      payload.run.id,
+      (e) => {
+        state = reduce(state, e);
+        setRun(state);
+        for (const leadId of state.justFound) {
+          const targetId = targetByLead.get(leadId);
+          if (targetId !== undefined) c.revealLead(leadId, targetId);
+        }
+        if (state.stage === 'complete' || state.stage === 'failed') c.finishRun();
+      },
+      setPaused,
+    );
   };
 
-  useEffect(() => () => { stopReplay.current?.(); }, []);
+  /** Leave the replay and go back to the finished graph. */
+  const exitReplay = (): void => {
+    sub.current?.stop();
+    sub.current = null;
+    setRun(null);
+    setPaused(true);
+    graph.current?.finishRun();
+  };
 
-  // Arriving from the estimate gate means the run is starting now; arriving from
-  // "open the finished run" means it already finished.
+  useEffect(() => () => { sub.current?.stop(); }, []);
+
+  // Space toggles playback, the way every other player works.
+  useEffect(() => {
+    if (run === null) return undefined;
+    const onKey = (e: KeyboardEvent): void => {
+      const el = document.activeElement;
+      const typing = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+      if (e.code === 'Space' && !typing) { e.preventDefault(); sub.current?.toggle?.(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [run]);
+
+  /**
+   * Arriving from the estimate gate ARMS the replay; it does not start it.
+   *
+   * Same reason the player starts paused: the interesting part should not happen while
+   * someone is still reading the screen. The run is staged at zero with the transport
+   * showing play.
+   */
   useEffect(() => {
     if (autoplay && ready) startReplay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -264,7 +296,21 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
             <button type="button" className="replay" onClick={startReplay}>▶ replay run</button>
           </>
         ) : (
-          <RunHud state={run} />
+          <>
+            <RunHud state={run} />
+            <span className="transport">
+              <button
+                type="button"
+                className="replay"
+                onClick={() => sub.current?.toggle?.()}
+                aria-label={paused ? 'Play replay' : 'Pause replay'}
+              >
+                {paused ? '▶ play' : '❚❚ pause'}
+              </button>
+              <button type="button" className="replay ghost" onClick={startReplay}>↻</button>
+              <button type="button" className="replay ghost" onClick={exitReplay}>skip to end</button>
+            </span>
+          </>
         )}
       </header>
 
