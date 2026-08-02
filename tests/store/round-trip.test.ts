@@ -94,7 +94,7 @@ function fullPerson(over: Partial<Person> = {}): Person {
         entityNameRaw: 'Draper Associates Investors and Board',
         roleRaw: 'Investors and Board',
         function: null,
-        seniority: { value: 'chief', confidence: 0.4 },
+        seniority: { value: 'cxo', confidence: 0.4 },
         location: { city: null, region: null, country: null },
         sizeEst: 12,
         sizeBasis: 'title_cohort',
