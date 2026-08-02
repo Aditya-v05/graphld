@@ -108,6 +108,15 @@ export interface GraphPayload {
   run: RunMeta;
   bands: BandThresholds;
   displayFloor: number;
+  /**
+   * The scorer's per-edge ceiling, `[scoring] edge_clamp`.
+   *
+   * Carried because the evidence card cannot otherwise reconcile its own arithmetic: 8 of
+   * the real run's 88 edges have a multiplier chain that products above this and are
+   * recorded at the ceiling instead. Without it the card would show a product of 1.48 next
+   * to a score of 0.92 and simply look broken.
+   */
+  edgeClamp: number;
   nodes: GraphNode[];
   links: GraphLink[];
   leads: Lead[];
@@ -137,6 +146,7 @@ export interface BuildInput {
   run: Omit<RunMeta, 'reachable'>;
   bands: BandThresholds;
   displayFloor: number;
+  edgeClamp: number;
   leads: LeadInput[];
   people: Map<string, Person>;
   entities: Map<string, Entity>;
@@ -187,7 +197,7 @@ function edgeEntityNode(e: Edge, entities: Map<string, Entity>): GraphNode | nul
 }
 
 export function buildGraphPayload(input: BuildInput): GraphPayload {
-  const { bands, displayFloor, people, entities } = input;
+  const { bands, displayFloor, edgeClamp, people, entities } = input;
 
   const ranked = [...input.leads].sort((a, b) => b.score - a.score);
   const nodes = new Map<string, GraphNode>();
@@ -282,6 +292,7 @@ export function buildGraphPayload(input: BuildInput): GraphPayload {
     run: { ...input.run, reachable },
     bands,
     displayFloor,
+    edgeClamp,
     nodes: [...nodes.values()],
     links: [...links.values()],
     leads,

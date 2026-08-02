@@ -21,6 +21,7 @@ function payload(): GraphPayload {
     },
     bands: { veryStrong: 0.6, strong: 0.4, medium: 0.25 },
     displayFloor: 0.15,
+    edgeClamp: 0.92,
     dustCount: 97,
     nodes: [
       { id: 'p:hao', type: 'champion', name: 'Hao', url: null, role: null },

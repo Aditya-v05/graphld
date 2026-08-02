@@ -6,6 +6,7 @@ import { FixtureApi } from './api/fixtureApi.js';
 import { Constellation } from './graph/Constellation.js';
 import { LeadList } from './ui/LeadList.js';
 import { FilterPanel } from './ui/FilterPanel.js';
+import { EvidenceCard } from './ui/EvidenceCard.js';
 import { useUi } from './state/store.js';
 import './ui/panels.css';
 
@@ -155,6 +156,19 @@ function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
         onToggleHop={toggleHop}
         onSetHideWeak={setHideWeak}
       />
+
+      {activeLeadId !== null && (() => {
+        const lead = payload.leads.find((l) => l.id === activeLeadId);
+        return lead === undefined ? null : (
+          <EvidenceCard
+            key={lead.id}
+            payload={payload}
+            lead={lead}
+            pinned={pinnedLeadId === lead.id}
+            onClose={() => pin(null)}
+          />
+        );
+      })()}
     </>
   );
 }

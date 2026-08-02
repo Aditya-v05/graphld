@@ -13,6 +13,7 @@ function payload(): GraphPayload {
     run: { id: 'r', orgName: 'B', orgLinkedinUrl: '', targetsTotal: 50, reachable: 3, status: 'complete', startedAt: '', finishedAt: null },
     bands: { veryStrong: 0.6, strong: 0.4, medium: 0.25 },
     displayFloor: 0.15,
+    edgeClamp: 0.92,
     dustCount: 47,
     nodes: [
       { id: 'p:hao', type: 'champion', name: 'Hao', url: null, role: null },

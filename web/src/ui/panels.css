@@ -105,3 +105,65 @@
 .topbar .stat { margin-left: auto; font-family: var(--mono); font-size: 11px;
   background: rgba(95, 140, 125, 0.13); color: #4a7365;
   padding: 3.5px 10px; border-radius: 99px; border: 1px solid rgba(95, 140, 125, 0.26); }
+
+/* ---- evidence card ---- */
+.card { bottom: 18px; right: 18px; width: 330px; padding: 16px;
+  max-height: calc(100vh - 96px); overflow-y: auto; }
+.card-top { display: flex; gap: 13px; align-items: flex-start; }
+.card-close { margin-left: auto; background: none; border: 0; cursor: pointer;
+  font-size: 18px; line-height: 1; color: var(--ink-3); padding: 0 2px; }
+.card-close:hover { color: var(--ink); }
+.ring { flex: 0 0 auto; width: 52px; height: 52px; border-radius: 99px;
+  display: grid; place-items: center; }
+.ring i { width: 41px; height: 41px; border-radius: 99px; background: #fbf7ee;
+  display: grid; place-items: center; font-style: normal; font-weight: 700;
+  font-size: 14px; font-family: var(--mono); }
+.card-name { font-size: 15px; font-weight: 650; }
+.card-sub { font-size: 11.5px; color: var(--ink-2); margin-top: 3px; line-height: 1.45; }
+.card-band { display: inline-block; margin-top: 7px; font-size: 9.5px; font-weight: 700;
+  letter-spacing: .09em; text-transform: uppercase; padding: 2.5px 8px; border-radius: 99px;
+  background: rgba(95,140,125,.15); }
+.card-chain { display: flex; align-items: center; gap: 6px; margin: 13px 0; padding: 9px 11px;
+  background: rgba(228,216,190,.6); border-radius: 9px; font-size: 11px; flex-wrap: wrap; }
+.chip { padding: 3px 8px; border-radius: 6px; background: rgba(95,140,125,.16); color: #3f7a68; }
+.chip-bridge { background: rgba(147,128,159,.18); color: #6b5580; }
+.chip-target { background: rgba(201,127,78,.18); color: #a65e2e; }
+.arrow { color: var(--edge-2); }
+.card-why { font-size: 12px; line-height: 1.6; color: var(--ink-2); margin-bottom: 8px; }
+.hop-label { display: inline-block; font-size: 9px; text-transform: uppercase;
+  letter-spacing: .09em; color: var(--ink-3); background: rgba(168,150,117,.18);
+  padding: 1px 5px; border-radius: 4px; margin-right: 6px; }
+.card-flag { display: flex; gap: 8px; margin-top: 4px; padding: 8px 11px; border-radius: 8px;
+  background: rgba(188,142,62,.11); border: 1px solid rgba(188,142,62,.3);
+  font-size: 11px; color: #8a6420; line-height: 1.45; }
+.card-more { margin-top: 12px; font-size: 11.5px; color: #3f7a68; font-weight: 600;
+  background: none; border: 0; cursor: pointer; padding: 0; font-family: inherit; }
+.card-more:hover { color: var(--sage); }
+.ledger-block { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--edge); }
+.ledger-head { font-size: 9px; text-transform: uppercase; letter-spacing: .09em;
+  color: var(--ink-3); margin-bottom: 8px; }
+.factors { width: 100%; border-collapse: collapse; }
+.factors th { font-weight: 400; text-align: left; font-size: 10.5px; color: var(--ink-3);
+  font-family: var(--mono); padding: 3px 0; width: 104px; }
+.factors td { padding: 3px 0; }
+.bar { display: block; height: 5px; border-radius: 99px;
+  background: rgba(168,150,117,.22); position: relative; }
+.bar-fill { position: absolute; top: 0; bottom: 0; border-radius: 99px; }
+.bar-up { background: var(--band-strong); left: 50%; }
+.bar-down { background: #c77b6b; right: 50%; }
+.bar-neutral { background: var(--edge-2); left: calc(50% - 1px); width: 2px !important; }
+.val { text-align: right; font-family: var(--mono); color: var(--ink-2);
+  font-size: 10.5px; width: 42px; }
+.product { font-size: 10.5px; color: var(--ink-3); text-align: center; margin: 9px 0; }
+.note { font-size: 10.5px; color: var(--ink-3); line-height: 1.5; font-style: italic; }
+.warn { font-size: 11px; color: var(--flag); line-height: 1.5;
+  background: rgba(180,94,51,.09); border: 1px solid rgba(180,94,51,.28);
+  border-radius: 8px; padding: 8px 10px; }
+.corr { background: rgba(123,148,85,.11); border: 1px solid rgba(123,148,85,.28);
+  border-radius: 8px; padding: 9px 11px; font-size: 11px; color: var(--ink-2);
+  line-height: 1.5; margin-top: 8px; }
+.corr-note { margin-top: 6px; color: #5c7038; font-weight: 600; }
+.card-actions { display: flex; gap: 8px; margin-top: 13px; }
+.btn { flex: 1; text-align: center; padding: 8px; border-radius: 8px; font-size: 11.5px;
+  font-weight: 650; background: var(--sage); color: #fbf7ee; text-decoration: none; }
+.btn-ghost { background: rgba(168,150,117,.2); color: var(--ink-2); }

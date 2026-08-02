@@ -107,6 +107,7 @@ function fixture(): BuildInput & { unreachableNames: string[] } {
     },
     bands: { veryStrong: 0.6, strong: 0.4, medium: 0.25 },
     displayFloor: 0.15,
+    edgeClamp: 0.92,
     leads,
     people,
     entities,

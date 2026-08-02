@@ -685,19 +685,47 @@ on any other trigger.
 - Create: `web/src/ui/EvidenceCard.tsx`, `FactorBars.tsx`
 - Test: `web/src/ui/EvidenceCard.test.tsx`
 
-- [ ] **Step 1: Glance state** — score ring, name, title, company, one line of why, and
+- [x] **Step 1: Glance state** — score ring, name, title, company, one line of why, and
   any flag. Follows the cursor on hover.
-- [ ] **Step 2: Pinned state** — unfolds the ledger in place: every entry in
+- [x] **Step 2: Pinned state** — unfolds the ledger in place: every entry in
   `edge.factors` as a signed bar off a neutral midline, the product, then the noisy-OR
   against `edge.corroborating[]`, then flags, then actions.
-- [ ] **Step 3: Render factors generically.** Iterate `Object.entries(edge.factors)` —
+- [x] **Step 3: Render factors generically.** Iterate `Object.entries(edge.factors)` —
   never a hardcoded list. A new factor in the scorer must appear in the card with no web
   change, which is the same drift argument as the bands.
-- [ ] **Step 4: Test** against a real two-hop lead that both hops render, and against a
+- [x] **Step 4: Test** against a real two-hop lead that both hops render, and against a
   lead with `corroborating` that the noisy-OR line appears.
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ---
+
+**Deviations from plan, as built:**
+- **`Object.entries(factors)` is not safe to render blindly, and the plan told me to.**
+  `combineEdges` writes two DIAGNOSTIC entries into the same map: `standalone`, a
+  probability, and `corroboratingEdges`, a count. Drawn as multiplier bars they are nonsense
+  and the product line does not reconcile. The rule is now generic-by-default with an
+  arithmetic self-check — anything not named a diagnostic is a multiplier, and the product is
+  compared against what the scorer recorded. A new scorer factor still needs no web change;
+  a new diagnostic breaks reconciliation visibly instead of drawing wrong.
+- **The mockup's noisy-OR line was fiction.** The real top lead has Intralinks engineering
+  at 0.708 and Intralinks at 0.313 attached — the SAME organisation, so it never entered the
+  noisy-OR. Final score is the standalone. The card now derives from the numbers whether
+  corroboration raised the score, and says "corroborates the story without raising the
+  score" when it did not.
+- **`edgeClamp` had to be added to the payload.** 8 of the real run's 88 edges have a
+  multiplier chain that products above `[scoring] edge_clamp = 0.92` — one reaches 1.65 —
+  and are recorded at the ceiling. Without carrying the clamp the card would print a product
+  of 1.65 beside a score of 0.92 and look broken on real data. It now says the chain was
+  capped and that the evidence is stronger than the scale can express.
+- **Prose comes from `summarizeEvidence`**, the pipeline's own renderer, rather than a second
+  phrasing written for the web. Same argument as the bands.
+- **A `reconciles: false` state exists and renders a warning** telling the reader to trust
+  the score and not the breakdown. A card whose job is to be audited must be able to say it
+  does not understand its own inputs.
+- Nine component tests cover glance-vs-pinned, per-hop ledgers on a two-hop lead, the
+  restated-corroboration wording, the clamped wording, flags, actions and close.
+
+
 
 ### Task 8: The event reducer and player
 

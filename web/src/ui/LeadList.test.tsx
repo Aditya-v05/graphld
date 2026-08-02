@@ -43,6 +43,7 @@ function payload(): GraphPayload {
     run: { id: 'r', orgName: 'Blitzy', orgLinkedinUrl: '', targetsTotal: 4426, reachable: 75, status: 'complete', startedAt: '', finishedAt: null },
     bands: { veryStrong: 0.6, strong: 0.4, medium: 0.25 },
     displayFloor: 0.15,
+    edgeClamp: 0.92,
     dustCount: 4351,
     nodes: [
       { id: 'p:champ', type: 'champion', name: 'Hao Xu', url: null, role: null },

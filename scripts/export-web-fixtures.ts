@@ -20,6 +20,7 @@ import type { Edge, Entity, Person } from '../src/types.js';
 import { openDb } from '../src/store/db.js';
 import { loadEntities, loadPeople } from '../src/store/people.js';
 import { loadAppConfig } from '../src/config.js';
+import { loadScoringConfig } from '../src/score/config.js';
 import { buildGraphPayload, type LeadInput, type RunEvent } from '../src/web/payload.js';
 
 function arg(name: string): string | undefined {
@@ -40,6 +41,7 @@ const targetsTotal = Number(required('targets-total'));
 const outDir = arg('out') ?? 'fixtures/web';
 
 const app = loadAppConfig();
+const scoring = loadScoringConfig();
 const db = openDb(dbPath);
 
 const people = new Map<string, Person>();
@@ -106,6 +108,7 @@ const payload = buildGraphPayload({
   },
   bands: app.bands,
   displayFloor: app.displayFloor,
+  edgeClamp: scoring.edgeClamp,
   leads,
   people,
   entities,
