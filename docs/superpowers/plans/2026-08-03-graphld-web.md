@@ -360,7 +360,7 @@ export interface RunEstimate {
 }
 ```
 
-- [ ] **Step 1: Theme tokens**
+- [x] **Step 1: Theme tokens**
 
 ```ts
 // web/src/graph/theme.ts
@@ -404,7 +404,7 @@ export const SIZE = { champion: 2.6, bridge: 2.8, entity: 3.4, target: 2.3 } as 
 export const DEPTH_ALPHA = { near: 1.0, far: 0.2 } as const;
 ```
 
-- [ ] **Step 2: Mount the graph, once**
+- [x] **Step 2: Mount the graph, once**
 
 `Constellation.ts` is a plain class, not a component. Constructor takes an
 `HTMLDivElement` and a `GraphPayload`, builds the `ForceGraph3D` instance, and exposes
@@ -418,14 +418,47 @@ Add the paper grain as a fixed `div` over the canvas — an inline SVG `feTurbul
 URI at low opacity in `mix-blend-mode: multiply`. One element, no asset, and it stops a
 large flat cream field reading as an unstyled page.
 
-- [ ] **Step 3: Smoke test**
+- [x] **Step 3: Smoke test**
 
 Mounts into a detached div under jsdom with a stubbed WebGL context, runs ten frames via
 fake timers, calls `dispose()`, and asserts no listeners remain. Assert nothing visual.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ---
+
+**Deviations from plan, as built:**
+- **No `Constellation.smoke.test.ts`.** A WebGL smoke test under jsdom needs so much
+  stubbing that it asserts nothing. Instead the logic was split out: everything decidable —
+  the lead/node indexes, hub sizing, filtering, which links survive — lives in
+  `src/web/graph-data.ts`, is pure, and is tested in the root suite under plain node,
+  including against the real 75-lead fixture. `Constellation.ts` is left as an imperative
+  shell with no decisions in it. The shell is verified by `vite build` and a live
+  dev-server fetch rather than by a unit test.
+- **`fx`/`fy`/`fz` ARE supported** — documented on `NodeObject` in `three-forcegraph`, which
+  `3d-force-graph` re-exports. This resolves Task 4 Step 3's open question early; pinning
+  can use them directly rather than `nodePositionUpdate`.
+- **Constructor is `new ForceGraph3D(element)`**, the class form, not the older
+  `ForceGraph3D()(element)` curried form.
+- **The library's generics do not survive `exactOptionalPropertyTypes`.** Its `NodeObject`
+  declares `x?: number` and friends, which will not unify with a required shape, so the
+  instance keeps default generics and each accessor casts once at the boundary — where the
+  library is in fact handing back the objects we gave it.
+- **Depth is scene fog toward the paper colour**, not a per-node alpha. It is the direct
+  light-theme translation of the dark theme's brightness falloff, applies to sprites and
+  lines alike, and costs nothing.
+- **Nodes are unlit sprite discs, not lit spheres.** A shaded sphere reads as plastic
+  against parchment and its specular highlight is the one thing a pale ground cannot afford.
+  Default lights replaced with a single ambient.
+- **Fixtures are served by a dev-server middleware at `/fixtures`**, not `publicDir` and not
+  an import — 396kb of real people's names has no business in a bundle, and a runtime fetch
+  is the same shape the real API will have. Only `graph.json` and `events.jsonl` are
+  serveable; traversal attempts fall through to vite's SPA fallback (verified).
+- **`StrictMode` removed.** Its double-invoked effects mean mounting a WebGL context,
+  destroying it, and mounting another — precisely the teardown hazard the design warns
+  about — and it buys nothing for an imperative canvas holding no React state.
+
+
 
 ### Task 4: Deterministic frozen layout
 
