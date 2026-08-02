@@ -1,0 +1,107 @@
+/*
+ * Floating panels over an edge-to-edge graph.
+ *
+ * On parchment these read as warm translucent paper over a lighter ground, so a soft drop
+ * shadow and an --edge border separate them. The dark theme needed a dimming scrim because
+ * bright particles punched through glass; that problem does not exist here, and reaching
+ * for more blur to solve a contrast problem is the trap the design calls out.
+ */
+.panel {
+  position: fixed;
+  z-index: 20;
+  border-radius: 13px;
+  background: rgba(250, 245, 234, 0.82);
+  backdrop-filter: blur(16px) saturate(1.1);
+  border: 1px solid var(--edge);
+  box-shadow:
+    0 18px 40px -20px rgba(90, 74, 48, 0.4),
+    0 2px 5px -2px rgba(90, 74, 48, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--edge);
+  font-size: 10px;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  font-weight: 700;
+}
+.panel-head b {
+  color: var(--ink);
+  font-size: 12.5px;
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 650;
+}
+
+/* ---- lead list ---- */
+.leads { top: 58px; left: 18px; width: 268px; max-height: calc(100vh - 96px);
+  display: flex; flex-direction: column; overflow: hidden; }
+.leads-rows { overflow-y: auto; flex: 1; margin: 0; padding: 0; list-style: none; }
+.leads-rows::-webkit-scrollbar { width: 5px; }
+.leads-rows::-webkit-scrollbar-thumb { background: var(--edge-2); border-radius: 9px; }
+
+.lead-row {
+  display: flex; gap: 10px; align-items: center; width: 100%;
+  padding: 9px 14px; cursor: pointer; text-align: left;
+  background: none; border: 0; border-bottom: 1px solid rgba(214, 199, 168, 0.5);
+  font: inherit; color: inherit; transition: background 0.12s;
+}
+.lead-row:hover { background: rgba(95, 140, 125, 0.09); }
+.lead-row:focus-visible { outline: 2px solid var(--sage); outline-offset: -2px; }
+.lead-row[aria-current='true'] {
+  background: rgba(95, 140, 125, 0.15);
+  box-shadow: inset 2.5px 0 0 var(--sage);
+}
+
+.lead-score { font-family: var(--mono); font-size: 12px; font-weight: 700; width: 30px; flex: 0 0 auto; }
+.lead-who { min-width: 0; flex: 1; }
+.lead-name { font-size: 12.5px; font-weight: 600; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lead-co { font-size: 10.5px; color: var(--ink-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lead-hops { font-size: 9px; color: var(--ink-2); background: rgba(168, 150, 117, 0.2);
+  padding: 2px 5px; border-radius: 5px; flex: 0 0 auto; }
+.lead-flag { color: var(--flag); font-size: 10px; flex: 0 0 auto; }
+
+.leads-tail { padding: 10px 14px; font-size: 11px; color: var(--ink-3);
+  border-top: 1px solid var(--edge); background: none; border-left: 0; border-right: 0;
+  border-bottom: 0; width: 100%; text-align: left; cursor: pointer; font: inherit; }
+.leads-tail:hover { color: var(--ink-2); }
+.leads-empty { padding: 16px 14px; font-size: 11.5px; color: var(--ink-3); line-height: 1.6; }
+
+/* ---- filters ---- */
+.filters { top: 58px; right: 18px; width: 194px; padding-bottom: 9px; }
+.filter-group { padding: 10px 14px 4px; font-size: 9.5px; letter-spacing: 0.11em;
+  text-transform: uppercase; color: var(--ink-3); font-weight: 700; }
+.filter-row {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  padding: 5px 14px; font-size: 11.5px; color: var(--ink-2);
+  background: none; border: 0; font: inherit; cursor: pointer; text-align: left;
+}
+.filter-row:hover { color: var(--ink); }
+.filter-row:focus-visible { outline: 2px solid var(--sage); outline-offset: -2px; }
+.filter-box { width: 13px; height: 13px; border-radius: 3.5px; border: 1.5px solid var(--edge-2);
+  flex: 0 0 auto; display: grid; place-items: center; font-size: 9px;
+  color: #fbf7ee; background: #fbf7ee; }
+.filter-box[data-on='true'] { background: var(--sage); border-color: var(--sage); }
+.filter-count { margin-left: auto; font-size: 10px; color: var(--ink-3); font-family: var(--mono); }
+
+/* ---- top bar ---- */
+.topbar {
+  position: fixed; top: 0; left: 0; right: 0; height: 46px; z-index: 30;
+  display: flex; align-items: center; gap: 13px; padding: 0 18px;
+  font-size: 12px; color: var(--ink-2);
+  background: linear-gradient(var(--paper), rgba(243, 235, 217, 0));
+}
+.topbar .logo { font-weight: 800; letter-spacing: 0.16em; font-size: 12px; color: var(--sage); }
+.topbar .sep { color: var(--edge-2); }
+.topbar .org { color: var(--ink); font-weight: 650; }
+.topbar .stat { margin-left: auto; font-family: var(--mono); font-size: 11px;
+  background: rgba(95, 140, 125, 0.13); color: #4a7365;
+  padding: 3.5px 10px; border-radius: 99px; border: 1px solid rgba(95, 140, 125, 0.26); }

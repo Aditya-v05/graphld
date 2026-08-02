@@ -15,7 +15,15 @@ import type { RenderModel } from './graph-data.js';
 export interface HighlightInput {
   /** The node under the cursor, if any. */
   hoveredNodeId: string | null;
-  /** The lead whose card is pinned, if any. A pin outranks a hover. */
+  /**
+   * The list row under the cursor, if any.
+   *
+   * Separate from `hoveredNodeId` because the two sides of the bidirectional highlight
+   * point at different things: the graph knows a node, the list knows a lead. Collapsing
+   * them would mean the list picking an arbitrary node to stand for its row.
+   */
+  hoveredLeadId?: string | null;
+  /** The lead whose card is pinned, if any. A pin outranks any hover. */
   pinnedLeadId: string | null;
   /** Leads surviving the current filters. */
   visibleLeads: ReadonlySet<string>;
@@ -33,6 +41,7 @@ const EMPTY: ReadonlySet<string> = new Set();
 
 export function emphasisFor(model: RenderModel, input: HighlightInput): Emphasis {
   const { hoveredNodeId, pinnedLeadId, visibleLeads } = input;
+  const hoveredLeadId = input.hoveredLeadId ?? null;
 
   /**
    * A pin outranks a hover so the card you are reading cannot be stolen by the pointer
@@ -41,6 +50,8 @@ export function emphasisFor(model: RenderModel, input: HighlightInput): Emphasis
   let leads: Set<string>;
   if (pinnedLeadId !== null && visibleLeads.has(pinnedLeadId)) {
     leads = new Set([pinnedLeadId]);
+  } else if (hoveredLeadId !== null && visibleLeads.has(hoveredLeadId)) {
+    leads = new Set([hoveredLeadId]);
   } else if (hoveredNodeId !== null) {
     leads = new Set(
       [...(model.leadsByNode.get(hoveredNodeId) ?? EMPTY)].filter((id) => visibleLeads.has(id)),
@@ -60,6 +71,25 @@ export function emphasisFor(model: RenderModel, input: HighlightInput): Emphasis
     for (const l of model.linksByLead.get(leadId) ?? EMPTY) links.add(l);
   }
   return { idle: false, leads, nodes, links };
+}
+
+/**
+ * Which lead the list should show as current.
+ *
+ * Combines both directions of the highlight: a pin wins, then the row being hovered
+ * directly, then whichever lead the hovered NODE best stands for.
+ */
+export function activeLeadFor(
+  model: RenderModel,
+  rankByLead: ReadonlyMap<string, number>,
+  input: HighlightInput,
+): string | null {
+  if (input.pinnedLeadId !== null && input.visibleLeads.has(input.pinnedLeadId)) {
+    return input.pinnedLeadId;
+  }
+  const hoveredLeadId = input.hoveredLeadId ?? null;
+  if (hoveredLeadId !== null && input.visibleLeads.has(hoveredLeadId)) return hoveredLeadId;
+  return primaryLeadFor(model, rankByLead, input.hoveredNodeId, input.visibleLeads);
 }
 
 /**

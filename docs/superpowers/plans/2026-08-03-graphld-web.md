@@ -639,20 +639,45 @@ on any other trigger.
 - Create: `web/src/ui/tokens.css`
 - Test: `web/src/ui/LeadList.test.tsx`
 
-- [ ] **Step 1: Panels** — floating, `backdrop-filter: blur(14px)`, over the full-bleed
+- [x] **Step 1: Panels** — floating, `backdrop-filter: blur(14px)`, over the full-bleed
   canvas. Lead list top-left, filters top-right.
-- [ ] **Step 2: Bidirectional highlight** — row hover sets `hoveredId`; node hover scrolls
+- [x] **Step 2: Bidirectional highlight** — row hover sets `hoveredId`; node hover scrolls
   the matching row into view and highlights it. One source of truth, both directions.
-- [ ] **Step 3: The scrim** — dust culls inside each panel's screen rect. No dimming: on
+- [x] **Step 3: The scrim** — dust culls inside each panel's screen rect. No dimming: on
   parchment the panels are warm translucent paper over a lighter ground, so a soft drop
   shadow and a `--edge` border separate them without touching the graph. Culling is still
   worth it — moving specks under text distract at any brightness.
-- [ ] **Step 4: Test** that the list renders 19 rows with `hideWeak` on, 75 with it off,
+- [x] **Step 4: Test** that the list renders 19 rows with `hideWeak` on, 75 with it off,
   and that keyboard navigation reaches every row. The list is the accessible surface —
   the graph is not one.
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ---
+
+**Deviations from plan, as built:**
+- **A second test runner exists now**, `web/vitest.config.ts` under jsdom, for one reason:
+  the design makes the list the accessible surface, and "every lead is reachable without a
+  mouse" is a promise that can only be checked against real DOM. The root suite stays
+  `environment: 'node'` and keeps testing pure modules. `npm run test:all` runs both.
+- **Rows are real `<button>`s**, so Tab reaches every one and Enter activates it without any
+  custom key handling. Tested by tabbing through all 19 in order.
+- **Focus drives the highlight, not just hover.** `onFocus`/`onBlur` alongside
+  `onMouseEnter`/`onMouseLeave`, or a keyboard user would move through the list and see
+  nothing happen in the graph.
+- **`hoveredLeadId` is separate state from `hoveredNodeId`.** The two directions point at
+  different things — the graph knows a node, the list knows a lead — and collapsing them
+  would make the list pick an arbitrary node to stand for its row. `activeLeadFor` resolves
+  the precedence: pin, then row hover, then whichever lead the hovered node best stands for.
+- **The scrim has no dimming half.** That was a dark-theme fix for bright particles punching
+  through glass. Warm translucent paper over a lighter ground separates on shadow and border
+  alone. Dust culling behind panels lands with the dust, in Task 9.
+- **`scrollIntoView` is stubbed in `web/src/test-setup.ts`**, not guarded in the component.
+  jsdom has no layout so it omits the method; every browser has it. A feature check in
+  shipping code would imply a doubt that does not exist.
+- **The hidden weak tail is a button, not just a label** — 56 of 75 leads sit behind it, and
+  a count with no affordance is a dead end.
+
+
 
 ### Task 7: The evidence card
 

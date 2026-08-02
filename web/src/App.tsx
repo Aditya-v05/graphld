@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GraphPayload } from '@core/web/payload.js';
 import { visibleLeadIds } from '@core/web/graph-data.js';
-import { emphasisFor, primaryLeadFor } from '@core/web/highlight.js';
+import { activeLeadFor, emphasisFor } from '@core/web/highlight.js';
 import { FixtureApi } from './api/fixtureApi.js';
 import { Constellation } from './graph/Constellation.js';
+import { LeadList } from './ui/LeadList.js';
+import { FilterPanel } from './ui/FilterPanel.js';
 import { useUi } from './state/store.js';
-import { PAPER } from './graph/theme.js';
+import './ui/panels.css';
 
 const api = new FixtureApi();
 
@@ -43,26 +45,34 @@ function Message({ text }: { text: string }): JSX.Element {
 /**
  * Mounts the graph exactly once and never again.
  *
- * The empty dependency array is load-bearing: the design's single most likely way to ruin
- * this build is letting the graph instance become a `useEffect` dependency, or letting node
- * positions into React state. The payload arrives before this component renders, so it is
- * genuinely constant for the component's lifetime.
+ * The empty dependency array on that effect is load-bearing: the design's single most
+ * likely way to ruin this build is letting the graph instance become a `useEffect`
+ * dependency, or letting node positions into React state. Emphasis is pushed imperatively
+ * instead — React decides WHAT is emphasised, three.js applies it without a re-render.
  */
 function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
   const host = useRef<HTMLDivElement>(null);
   const graph = useRef<Constellation | null>(null);
+  const [ready, setReady] = useState(false);
 
   const hoveredNodeId = useUi((s) => s.hoveredNodeId);
+  const hoveredLeadId = useUi((s) => s.hoveredLeadId);
   const pinnedLeadId = useUi((s) => s.pinnedLeadId);
   const filters = useUi((s) => s.filters);
   const setHovered = useUi((s) => s.setHovered);
+  const setHoveredLead = useUi((s) => s.setHoveredLead);
   const pin = useUi((s) => s.pin);
+  const toggleHop = useUi((s) => s.toggleHop);
+  const setHideWeak = useUi((s) => s.setHideWeak);
 
   const visibleLeads = useMemo(() => visibleLeadIds(payload, filters), [payload, filters]);
-  const rankByLead = useMemo(
-    () => new Map(payload.leads.map((l) => [l.id, l.rank])),
-    [payload],
-  );
+  const rankByLead = useMemo(() => new Map(payload.leads.map((l) => [l.id, l.rank])), [payload]);
+  const counts = useMemo(() => ({
+    hop1: payload.leads.filter((l) => l.hops === 1).length,
+    hop2: payload.leads.filter((l) => l.hops === 2).length,
+    weak: payload.leads.filter((l) => l.band === 'weak').length,
+    dust: payload.dustCount,
+  }), [payload]);
 
   useEffect(() => {
     const el = host.current;
@@ -71,29 +81,29 @@ function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
       onHoverNode: (id) => setHovered(id),
       onClickNode: (id) => {
         if (id === null) { pin(null); return; }
-        const model = graph.current?.model;
-        if (model === undefined) return;
-        // `getState()` rather than the closed-over `filters`: this handler is created once
-        // and would otherwise keep reading the filter state as it was at mount.
+        // `getState()` rather than the closed-over value: this handler is built once at
+        // mount and would otherwise read the filters as they were then, forever.
         const visible = visibleLeadIds(payload, useUi.getState().filters);
-        // A champion can sit on eight leads and the card shows one, so pin the best-ranked.
-        pin(primaryLeadFor(model, rankByLead, id, visible));
+        pin(activeLeadFor(c.model, rankByLead, {
+          hoveredNodeId: id, hoveredLeadId: null, pinnedLeadId: null, visibleLeads: visible,
+        }));
       },
     });
     graph.current = c;
+    setReady(true);
     return () => { c.dispose(); graph.current = null; };
-    // Mounted once and never re-created. The empty dependency array is load-bearing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Emphasis is pushed imperatively. React decides WHAT is emphasised; three.js applies it
-  // without a re-render, which is why hover can fire continuously without a frame cost.
+  const input = { hoveredNodeId, hoveredLeadId, pinnedLeadId, visibleLeads };
+
   useEffect(() => {
     const c = graph.current;
     if (c === null) return;
-    c.applyEmphasis(emphasisFor(c.model, { hoveredNodeId, pinnedLeadId, visibleLeads }));
+    c.applyEmphasis(emphasisFor(c.model, input));
     c.setHalo(hoveredNodeId);
-  }, [hoveredNodeId, pinnedLeadId, visibleLeads]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hoveredNodeId, hoveredLeadId, pinnedLeadId, visibleLeads, ready]);
 
   // Framing happens only on an explicit pin, never on hover.
   useEffect(() => {
@@ -102,38 +112,49 @@ function Stage({ payload }: { payload: GraphPayload }): JSX.Element {
     c.frameNodes(c.model.nodesByLead.get(pinnedLeadId) ?? new Set());
   }, [pinnedLeadId]);
 
-  // Escape unpins.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') pin(null); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [pin]);
 
-  const { run, dustCount } = payload;
-  const shown = visibleLeads.size;
+  const activeLeadId = graph.current === null
+    ? pinnedLeadId
+    : activeLeadFor(graph.current.model, rankByLead, input);
+
+  const { run } = payload;
 
   return (
     <>
       <div ref={host} style={{ position: 'fixed', inset: 0 }} />
-      <div style={{
-        position: 'fixed', top: 0, left: 0, right: 0, height: 46, zIndex: 30,
-        display: 'flex', alignItems: 'center', gap: 13, padding: '0 18px', fontSize: 12,
-        color: PAPER.ink2,
-        background: `linear-gradient(${PAPER.base}f0, ${PAPER.base}00)`,
-      }}>
-        <strong style={{ color: 'var(--sage)', letterSpacing: '.16em', fontSize: 12 }}>GRAPHLD</strong>
-        <span style={{ color: PAPER.edge }}>/</span>
-        <strong style={{ color: PAPER.ink }}>{run.orgName}</strong>
-        <span style={{ color: PAPER.edge }}>·</span>
+
+      <header className="topbar">
+        <strong className="logo">GRAPHLD</strong>
+        <span className="sep">/</span>
+        <strong className="org">{run.orgName}</strong>
+        <span className="sep">·</span>
         <span>{run.targetsTotal.toLocaleString()} targets</span>
-        <span style={{
-          marginLeft: 'auto', fontFamily: 'var(--mono)', fontSize: 11,
-          background: 'rgba(95,140,125,.13)', color: '#4a7365',
-          padding: '3.5px 10px', borderRadius: 99, border: '1px solid rgba(95,140,125,.26)',
-        }}>
-          {run.reachable} reachable · {shown} shown · {dustCount.toLocaleString()} dust
+        <span className="stat">
+          {run.reachable} reachable · {visibleLeads.size} shown · {payload.dustCount.toLocaleString()} dust
         </span>
-      </div>
+      </header>
+
+      <LeadList
+        payload={payload}
+        visibleLeads={visibleLeads}
+        activeLeadId={activeLeadId}
+        hiddenWeakCount={filters.hideWeak ? counts.weak : 0}
+        onHoverLead={setHoveredLead}
+        onPickLead={pin}
+        onShowWeak={() => setHideWeak(false)}
+      />
+
+      <FilterPanel
+        filters={filters}
+        counts={counts}
+        onToggleHop={toggleHop}
+        onSetHideWeak={setHideWeak}
+      />
     </>
   );
 }

@@ -13,7 +13,9 @@
     "build": "tsc",
     "dev": "tsx src/cli/main.ts",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:web": "npm run test -w @graphld/web",
+    "test:all": "npm run test && npm run test:web"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.0",

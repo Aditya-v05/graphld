@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { buildRenderModel, linkKey, visibleLeadIds } from '../../src/web/graph-data.js';
-import { emphasisFor, primaryLeadFor } from '../../src/web/highlight.js';
+import { activeLeadFor, emphasisFor, primaryLeadFor } from '../../src/web/highlight.js';
 import type { GraphPayload } from '../../src/web/payload.js';
 
 const FIXTURE = 'fixtures/web/graph.json';
@@ -126,5 +126,34 @@ describe.runIf(existsSync(FIXTURE))('against the generated fixture', () => {
     expect(shared).toBeDefined();
     const e = emphasisFor(m, { hoveredNodeId: shared!.source, pinnedLeadId: null, visibleLeads: all });
     expect(e.leads.size).toBeGreaterThan(1);
+  });
+});
+
+describe('bidirectional highlight', () => {
+  const rank = new Map(pay.leads.map((l) => [l.id, l.rank]));
+
+  it('emphasises the hovered ROW even when it is not the best lead on that node', () => {
+    const e = emphasisFor(model, {
+      hoveredNodeId: null, hoveredLeadId: 'l2', pinnedLeadId: null, visibleLeads: ALL,
+    });
+    expect(e.leads).toEqual(new Set(['l2']));
+  });
+
+  it('lets a row hover beat a node hover, and a pin beat both', () => {
+    const both = { hoveredNodeId: 'e:b', hoveredLeadId: 'l2', visibleLeads: ALL };
+    expect(emphasisFor(model, { ...both, pinnedLeadId: null }).leads).toEqual(new Set(['l2']));
+    expect(emphasisFor(model, { ...both, pinnedLeadId: 'l1' }).leads).toEqual(new Set(['l1']));
+  });
+
+  it('resolves the current row from either direction', () => {
+    expect(activeLeadFor(model, rank, {
+      hoveredNodeId: 'e:a', hoveredLeadId: null, pinnedLeadId: null, visibleLeads: ALL,
+    })).toBe('l1');
+    expect(activeLeadFor(model, rank, {
+      hoveredNodeId: 'e:a', hoveredLeadId: 'l2', pinnedLeadId: null, visibleLeads: ALL,
+    })).toBe('l2');
+    expect(activeLeadFor(model, rank, {
+      hoveredNodeId: null, hoveredLeadId: null, pinnedLeadId: null, visibleLeads: ALL,
+    })).toBeNull();
   });
 });
