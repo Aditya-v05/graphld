@@ -7,6 +7,7 @@ import type { ResolvedCompany } from './api/client.js';
 import { FixtureApi } from './api/fixtureApi.js';
 import { Onboarding } from './ui/Onboarding.js';
 import { EstimateGate } from './ui/EstimateGate.js';
+import { FatalError, NoLeads, SoftError, StillLooking } from './ui/States.js';
 import { Constellation } from './graph/Constellation.js';
 import { LeadList } from './ui/LeadList.js';
 import { FilterPanel } from './ui/FilterPanel.js';
@@ -70,7 +71,10 @@ export function App(): JSX.Element {
         <>
           {error !== null && <Message text={error} />}
           {error === null && payload === null && <Message text="loading run…" />}
-          {payload !== null && <Stage payload={payload} autoplay={autoplay} />}
+          {payload !== null && payload.leads.length === 0 && <NoLeads payload={payload} />}
+      {payload !== null && payload.leads.length > 0 && (
+        <Stage payload={payload} autoplay={autoplay} />
+      )}
         </>
       )}
     </>
@@ -211,6 +215,14 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
   return (
     <>
       <div ref={host} style={{ position: 'fixed', inset: 0 }} />
+
+      {run?.fatal === true && run.error !== null && (
+        <FatalError message={run.error} onRetry={startReplay} />
+      )}
+      {run !== null && !run.fatal && run.error !== null && <SoftError message={run.error} />}
+      {run !== null && run.stage !== 'complete' && run.found.size === 0 && !run.fatal && (
+        <StillLooking state={run} />
+      )}
 
       <header className="topbar">
         <strong className="logo">GRAPHLD</strong>

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { dustPositions } from '@core/web/layout.js';
+import { prefersReducedMotion } from './motion.js';
 import { COLOR, PAPER } from './theme.js';
 
 /**
@@ -17,6 +18,14 @@ import { COLOR, PAPER } from './theme.js';
 
 /** Long enough to read as a journey, short enough that 75 of them do not feel like a queue. */
 export const IGNITION_MS = 900;
+
+/**
+ * With reduced motion the target does not fly — it fades in at its destination.
+ *
+ * Still 180ms rather than zero, because an instant pop is its own kind of jarring and the
+ * fade is the part that says "this is new". What goes away is the travel, not the news.
+ */
+export const IGNITION_REDUCED_MS = 180;
 
 interface Flight {
   nodeId: string;
@@ -43,6 +52,8 @@ export class Ignition {
   private readonly hot = new THREE.Color(COLOR.target);
   private readonly paper = new THREE.Color(PAPER.base);
   private readonly scratch = new THREE.Color();
+  private readonly reduced = prefersReducedMotion();
+  private readonly duration = prefersReducedMotion() ? IGNITION_REDUCED_MS : IGNITION_MS;
 
   constructor(dustCount: number) {
     this.count = Math.max(0, dustCount);
@@ -88,6 +99,12 @@ export class Ignition {
     this.nextDust += 1;
 
     const from = new THREE.Vector3();
+    // Reduced motion: start at the destination, so the sprite fades in without travelling.
+    if (this.reduced) {
+      from.copy(to);
+      this.flights.push({ nodeId, dustIndex, from, to: to.clone(), startedAt: now, done: false });
+      return from;
+    }
     if (dustIndex >= 0) {
       const p = this.geom.getAttribute('position') as THREE.BufferAttribute;
       from.set(p.getX(dustIndex), p.getY(dustIndex), p.getZ(dustIndex));
@@ -118,7 +135,7 @@ export class Ignition {
 
     for (const f of this.flights) {
       if (f.done) continue;
-      const raw = Math.min(1, (now - f.startedAt) / IGNITION_MS);
+      const raw = Math.min(1, (now - f.startedAt) / this.duration);
       const k = smoothstep(raw);
       const pos = new THREE.Vector3().lerpVectors(f.from, f.to, k);
       f.done = raw >= 1;

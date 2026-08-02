@@ -5,6 +5,7 @@ import { buildRenderModel, type RenderModel, type RenderNode } from '@core/web/g
 import { computeLayout, type Vec3 } from '@core/web/layout.js';
 import type { Emphasis } from '@core/web/highlight.js';
 import { Ignition } from './Ignition.js';
+import { prefersReducedMotion } from './motion.js';
 import { COLOR, PAPER, SIZE, SIZE_MAX, SIZE_PER_LEAD } from './theme.js';
 
 /**
@@ -91,6 +92,8 @@ export class Constellation {
   private lastFrame = 0;
   /** Precomputed, because the reveal check runs per node on every emphasis pass. */
   private readonly nodeType = new Map<string, string>();
+  private readonly reduced: boolean;
+  private orbiting = false;
 
   // Scratch, reused every emphasis pass so hovering allocates nothing.
   private readonly paper = new THREE.Color(PAPER.base);
@@ -104,7 +107,9 @@ export class Constellation {
     for (const n of this.model.nodes) this.nodeType.set(n.id, n.node.type);
     this.disc = discTexture();
 
-    this.graph = new ForceGraph3D(container)
+    this.reduced = prefersReducedMotion();
+
+    this.graph = new ForceGraph3D(container, { controlType: 'orbit' })
       .backgroundColor(PAPER.base)
       .showNavInfo(false)
       .nodeRelSize(1)
@@ -154,6 +159,25 @@ export class Constellation {
     scene.add(this.ignition.points);
 
     this.graph.zoomToFit(0, 90);
+
+    /**
+     * Slow auto-orbit at rest, driven from the loop below rather than left to the library.
+     *
+     * `OrbitControls.autoRotate` only advances when something calls `controls.update()`,
+     * and whether the library does that on every frame is not something its published
+     * surface promises. Driving it from a loop we own makes it work by construction —
+     * and it is the same loop that already exists for ignition.
+     *
+     * Off entirely under `prefers-reduced-motion`: a slowly rotating particle field is
+     * close to a worst case for anyone who set that.
+     */
+    if (!this.reduced) {
+      const c = this.graph.controls() as { autoRotate?: boolean; autoRotateSpeed?: number };
+      c.autoRotate = true;
+      c.autoRotateSpeed = 0.32;
+      this.orbiting = true;
+      this.tick();
+    }
   }
 
   /**
@@ -352,7 +376,11 @@ export class Constellation {
       mat.opacity = Math.min(1, state.k * 1.4);
     }
 
-    if (this.ignition.active) {
+    if (this.orbiting) {
+      (this.graph.controls() as { update?: () => void }).update?.();
+    }
+
+    if (this.ignition.active || this.orbiting) {
       this.raf = requestAnimationFrame(this.tick);
     } else {
       this.lastFrame = 0;
@@ -419,7 +447,8 @@ export class Constellation {
     this.graph.cameraPosition(
       { x: cx + dir.x * distance, y: cy + dir.y * distance, z: cz + dir.z * distance },
       { x: cx, y: cy, z: cz },
-      durationMs,
+      // Framing still happens under reduced motion; it just arrives rather than travels.
+      this.reduced ? 0 : durationMs,
     );
   }
 

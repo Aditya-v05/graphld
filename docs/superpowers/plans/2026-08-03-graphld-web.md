@@ -894,13 +894,34 @@ Duplicates and reordering are not hypothetical: a reconnecting `EventSource` rep
 
 ### Task 11: Polish
 
-- [ ] Empty states: no leads found, run failed, run still indexing.
-- [ ] `prefers-reduced-motion`: disables auto-orbit, reduces ignition to a fade.
-- [ ] Error surface for `{type: 'error', fatal: true}`.
-- [ ] README in `web/` covering how to regenerate fixtures and run the replay.
-- [ ] Full suite green; commit.
+- [x] Empty states: no leads found, run failed, run still indexing.
+- [x] `prefers-reduced-motion`: disables auto-orbit, reduces ignition to a fade.
+- [x] Error surface for `{type: 'error', fatal: true}`.
+- [x] README in `web/` covering how to regenerate fixtures and run the replay.
+- [x] Full suite green; commit.
 
 ---
+
+**Deviations from plan, as built:**
+- **Auto-orbit is driven from our own loop, not left to the library.**
+  `OrbitControls.autoRotate` only advances when something calls `controls.update()`, and
+  whether `3d-force-graph` does that every frame is not in its published surface — grepping
+  the dist did not settle it. Driving it from the loop that already exists for ignition makes
+  it work by construction. `controlType: 'orbit'` had to be set at construction; the default
+  is trackball, which has no auto-rotate at all.
+- **Reduced motion removes the travel, not the news.** Ignition still fades in over 180ms
+  rather than popping, because an instant appearance is its own kind of jarring. Auto-orbit
+  is off entirely — a slowly rotating particle field is close to a worst case for anyone who
+  set that preference — and camera framing arrives instantly instead of easing.
+- **Three distinct empty states, not one.** A completed run that found nothing is an ANSWER
+  and says so, with what to try next; a failed run is a different thing; a run still indexing
+  has not looked yet. Collapsing them into "no results" would throw away the finding the
+  customer paid for.
+- **Fatal and non-fatal errors render differently.** A fatal one stops the run and offers a
+  retry; a soft one says the results below are real but incomplete. The reducer already
+  distinguishes them, so the UI should too.
+
+
 
 ## Known gaps, recorded rather than solved
 

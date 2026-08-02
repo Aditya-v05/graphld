@@ -218,3 +218,18 @@
 .skip { position: fixed; bottom: 20px; right: 22px; z-index: 40; background: none;
   border: 0; color: var(--ink-3); font-size: 11.5px; cursor: pointer; font-family: inherit; }
 .skip:hover { color: var(--sage); }
+
+/* ---- states ---- */
+.banner { position: fixed; top: 52px; left: 50%; transform: translateX(-50%); z-index: 45;
+  max-width: min(680px, calc(100vw - 40px)); padding: 10px 16px; border-radius: 10px;
+  font-size: 12.5px; line-height: 1.55; display: flex; gap: 10px; align-items: baseline;
+  box-shadow: 0 14px 34px -18px rgba(90,74,48,.5); }
+.banner strong { font-weight: 650; }
+.banner-error { background: #fbeee7; border: 1px solid rgba(180,94,51,.42); color: #8a3f18; }
+.banner-warn { background: #fbf4e4; border: 1px solid rgba(188,142,62,.42); color: #7a5a1c; }
+.banner-action { margin-left: auto; background: none; border: 0; font: inherit;
+  font-weight: 650; text-decoration: underline; cursor: pointer; color: inherit; }
+.looking { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 15;
+  font-size: 12.5px; color: var(--ink-3); background: rgba(250,245,234,.8);
+  backdrop-filter: blur(10px); border: 1px solid var(--edge); border-radius: 99px;
+  padding: 8px 18px; }
