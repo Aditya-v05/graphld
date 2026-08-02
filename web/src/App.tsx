@@ -159,7 +159,20 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const input = { hoveredNodeId, hoveredLeadId, pinnedLeadId, visibleLeads };
+  /**
+   * What the LIST shows, which is not always what the filters allow.
+   *
+   * Mid-run the graph hides targets no path has reached yet, and the list has to agree. It
+   * did not, which produced the worst possible pairing: "No paths yet" sitting directly
+   * above nineteen leads. A lead that has not been found is not a filtered lead, it is one
+   * the run has not got to.
+   */
+  const midRun = run !== null && run.stage !== 'complete' && run.stage !== 'failed';
+  const listLeads = midRun
+    ? new Set([...visibleLeads].filter((id) => run.found.has(id)))
+    : visibleLeads;
+
+  const input = { hoveredNodeId, hoveredLeadId, pinnedLeadId, visibleLeads: listLeads };
 
   useEffect(() => {
     const c = graph.current;
@@ -167,7 +180,7 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
     c.applyEmphasis(emphasisFor(c.model, input));
     c.setHalo(hoveredNodeId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hoveredNodeId, hoveredLeadId, pinnedLeadId, visibleLeads, ready]);
+  }, [hoveredNodeId, hoveredLeadId, pinnedLeadId, visibleLeads, listLeads.size, ready]);
 
   // Framing happens only on an explicit pin, never on hover.
   useEffect(() => {
@@ -234,9 +247,7 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
         <FatalError message={run.error} onRetry={startReplay} />
       )}
       {run !== null && !run.fatal && run.error !== null && <SoftError message={run.error} />}
-      {run !== null && run.stage !== 'complete' && run.found.size === 0 && !run.fatal && (
-        <StillLooking state={run} />
-      )}
+      {midRun && listLeads.size === 0 && !run.fatal && <StillLooking state={run} />}
 
       <header className="topbar">
         <strong className="logo">GRAPHLD</strong>
@@ -247,7 +258,7 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
         {run === null ? (
           <>
             <span className="stat">
-              {meta.reachable} reachable · {visibleLeads.size} shown ·{' '}
+              {meta.reachable} reachable · {listLeads.size} shown ·{' '}
               {payload.dustCount.toLocaleString()} dust
             </span>
             <button type="button" className="replay" onClick={startReplay}>▶ replay run</button>
@@ -259,9 +270,14 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
 
       <LeadList
         payload={payload}
-        visibleLeads={visibleLeads}
+        visibleLeads={listLeads}
         activeLeadId={activeLeadId}
-        hiddenWeakCount={filters.hideWeak ? counts.weak : 0}
+        /*
+         * Nothing is "hidden as weak" while the run is still going — the weak ones simply
+         * have not arrived. Offering to reveal 56 leads that do not exist yet would be a
+         * button that does nothing.
+         */
+        hiddenWeakCount={!midRun && filters.hideWeak ? counts.weak : 0}
         onHoverLead={setHoveredLead}
         onPickLead={pin}
         onShowWeak={() => setHideWeak(false)}

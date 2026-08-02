@@ -55,15 +55,37 @@ export function NoLeads({ payload }: { payload: GraphPayload }): JSX.Element {
   );
 }
 
-/** Mid-run, before the first path lands. */
+/**
+ * Mid-run, before the first path lands.
+ *
+ * Only shown when the list is genuinely empty. It used to appear alongside nineteen visible
+ * leads, because the graph hid unfound targets and the list did not — the two disagreeing
+ * about the same run is worse than either being wrong alone.
+ *
+ * The wording distinguishes what is happening, because the phases are not alike. During
+ * fetch nothing CAN be found yet: profiles are still arriving and no comparison has run.
+ * Saying "no paths yet" there implies a search that has looked and come up empty.
+ */
 export function StillLooking({ state }: { state: RunState }): JSX.Element {
   const scanned = state.scanned.toLocaleString();
   const total = state.targetsTotal.toLocaleString();
-  return (
-    <div className="looking" role="status" aria-live="polite">
-      {state.stage === 'index_roster'
-        ? `Indexing your roster — ${state.roster.size} so far`
-        : `Scanning ${scanned} of ${total}. No paths yet.`}
-    </div>
-  );
+
+  const text = (() => {
+    switch (state.stage) {
+      case 'resolve_company':
+        return 'Resolving the company\u2026';
+      case 'index_roster':
+        return `Indexing your roster \u2014 ${state.roster.size} so far`;
+      case 'load_targets':
+        return state.targetsTotal > 0
+          ? `Fetching profiles \u2014 ${scanned} of ${total}`
+          : 'Loading your target list\u2026';
+      case 'scoring':
+        return `Comparing ${total} profiles against your roster \u2014 no paths yet`;
+      default:
+        return `Scanning ${scanned} of ${total}`;
+    }
+  })();
+
+  return <div className="looking" role="status" aria-live="polite">{text}</div>;
 }

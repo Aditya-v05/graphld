@@ -149,3 +149,43 @@ describe('LeadList', () => {
     expect(screen.getByTitle('huge shared entity')).toBeDefined();
   });
 });
+
+describe('mid-run list', () => {
+  /**
+   * The screenshot bug: the graph hid targets no path had reached, the list showed all
+   * nineteen anyway, and "No paths yet" ended up sitting directly above them. Whatever the
+   * two disagree about, they must not disagree about how many leads exist.
+   */
+  it('shows only the leads found so far, not everything the filters allow', () => {
+    const foundSoFar = new Set(['l1', 'l5']);
+    render(
+      <LeadList
+        payload={pay}
+        visibleLeads={foundSoFar}
+        activeLeadId={null}
+        hiddenWeakCount={0}
+        onHoverLead={() => {}}
+        onPickLead={() => {}}
+        onShowWeak={() => {}}
+      />,
+    );
+    expect(screen.getAllByRole('button', { name: /score/i })).toHaveLength(2);
+  });
+
+  it('offers no weak-tail button while the run is still going', () => {
+    render(
+      <LeadList
+        payload={pay}
+        visibleLeads={new Set(['l1'])}
+        activeLeadId={null}
+        hiddenWeakCount={0}
+        onHoverLead={() => {}}
+        onPickLead={() => {}}
+        onShowWeak={() => {}}
+      />,
+    );
+    // 56 weak leads exist in the payload, but none has arrived — a button revealing leads
+    // that do not exist yet would do nothing.
+    expect(screen.queryByRole('button', { name: /weak/ })).toBeNull();
+  });
+});
