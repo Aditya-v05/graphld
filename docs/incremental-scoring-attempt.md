@@ -191,6 +191,36 @@ not be absorbed, and nothing about the current data guarantees one will not.
 
 So the acceptance criterion is **not met**, and reuse stays off.
 
+### The rules, measured
+
+Four candidate rules for choosing one correction per company, run against the full 4,426
+targets from an identical baseline:
+
+| rule | leads |
+|---|---|
+| `last` — whichever affiliation came last (the old accident) | 76 |
+| `max` — largest upward correction | 63 |
+| `median` | 69 |
+| `min` — smallest | 97 |
+
+A 63-to-97 spread. That settles one thing: this is not a tidy-up under any rule, it is a
+major scoring lever, and picking among these is picking a number out of a hat.
+
+### Why the question was wrong
+
+Every one of those rules applies ONE company-wide correction. But aging divides today's
+headcount by a growth rate, so `aged` depends on when each person's span ended — the ratio
+`recalled / aged` legitimately differs per affiliation. Applying one person's correction to
+another person's differently-dated span is not a rounding choice, it is wrong.
+
+So the corrections are now keyed **per span**, `personId|parentEntityId|startYear`, and there
+is no rule to pick. Each affiliation gets the correction computed for it. Parent and child
+share the key deliberately, so a `company_function` slice still inherits its company's
+correction, which was the point of the original entity-wide design.
+
+**This moves the default result from 76 leads to 85.** That is a real scoring change and it
+needs a decision, not a merge — recorded here rather than buried.
+
 ### The last step, and what it costs
 
 Making the ratio deterministic is the fix, and it is a scoring decision rather than a

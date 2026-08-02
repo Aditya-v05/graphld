@@ -128,6 +128,18 @@ const HISTORICAL_MIN_YEARS_AGO = 5;
  * one (see `acceptHistorical`). The last is what keeps a hallucination from inventing a warm
  * intro rather than merely burying one.
  */
+/**
+ * The key a correction is stored under: one person's span at one organisation.
+ *
+ * Parent and child share it deliberately. A `company_function` slice is derived from the
+ * same position as its `company` affiliation and has the same interval, so keying on the
+ * parent lets the slice find the correction computed for the company without a second
+ * lookup rule.
+ */
+export function affiliationRatioKey(personId: string, entityId: string, startYear: number): string {
+  return `${personId}|${parentOf(entityId) ?? entityId}|${startYear}`;
+}
+
 export async function fillHistoricalSizes(opts: {
   llm: Pick<LlmClient, 'structured'>;
   entities: Map<string, Entity>;
@@ -185,7 +197,7 @@ export async function fillHistoricalSizes(opts: {
   for (const [key, ask] of asks) {
     const est = recalled.get(historicalKey(ask));
     if (est === undefined) continue;
-    for (const { aff } of targetsOf.get(key) ?? []) {
+    for (const { aff, person } of targetsOf.get(key) ?? []) {
       const entityHeadcount = entities.get(aff.entityId)?.headcountCurrent ?? null;
       const ago = endedYearsAgo(aff.interval, now);
       const aged = estimateHeadcountThen(entityHeadcount, ago);
@@ -199,14 +211,29 @@ export async function fillHistoricalSizes(opts: {
       // engineering · ~78 (kind_prior)" — and the slice, being smaller, is the edge that
       // scores. A ratio applied after sizing corrects the company, its functions, its units
       // and its cohorts together.
-      ratios.set(aff.entityId, est.headcount / aged);
+      /**
+       * One correction per affiliation, not per company.
+       *
+       * Aging divides today's headcount by a growth rate, so `aged` depends on when THIS
+       * person's span ended — a company's affiliations legitimately disagree about the
+       * ratio, and collapsing them to one number means picking arbitrarily. The old code
+       * picked whichever came last, which is not a rule at all; and the obvious
+       * replacements are not neutral either. Measured across the full run: last gives 76
+       * leads, median 69, max 63, min 97.
+       *
+       * Keying per affiliation removes the choice instead of making it. Each span gets the
+       * correction computed for that span, which is the only one the data actually
+       * supports, and the result cannot depend on iteration order.
+       */
+      const startYear = aff.interval.start.kind === 'known' ? aff.interval.start.at.year : 0;
+      ratios.set(affiliationRatioKey(person.id, aff.entityId, startYear), est.headcount / aged);
       applied += 1;
       if (examples.length < 12) {
         examples.push(`${ask.name} in ${ask.year}: aged ${aged} -> recalled ${est.headcount}`);
       }
     }
   }
-  opts.log?.(`  applied ${applied} historical size(s) across ${ratios.size} company/companies`);
+  opts.log?.(`  applied ${applied} historical size(s) across ${ratios.size} span(s)`);
   return { asked: asks.size, applied, examples, ratios };
 }
 
@@ -226,10 +253,10 @@ export function applyHistoricalRatios(people: Person[], ratios: Map<string, numb
     ...p,
     affiliations: p.affiliations.map((a) => {
       if (a.sizeEst === null) return a;
-      // A child entity is rescaled by its parent company's ratio.
-      const own = ratios.get(a.entityId);
-      const parentId = parentOf(a.entityId);
-      const ratio = own ?? (parentId === null ? undefined : ratios.get(parentId));
+      // Keyed per span. `affiliationRatioKey` folds a child entity onto its parent, so a
+      // function slice picks up the correction computed for the company it belongs to.
+      const startYear = a.interval.start.kind === 'known' ? a.interval.start.at.year : 0;
+      const ratio = ratios.get(affiliationRatioKey(p.id, a.entityId, startYear));
       if (ratio === undefined || ratio <= 1) return a;
       return { ...a, sizeEst: Math.round(a.sizeEst * ratio), sizeBasis: 'recalled_historical' as const };
     }),

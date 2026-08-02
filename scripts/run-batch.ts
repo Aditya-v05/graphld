@@ -363,17 +363,23 @@ await fillMissingHeadcounts({
 let historicalRatios = new Map<string, number>();
 if (useHistorical) {
   const r = await fillHistoricalSizes({
-    llm, entities: entityMap, sides: [internalRaw, targetNorm.people, fundPeople], now, log: lap,
+    llm, entities: entityMap, sides: [internalRaw, targetNorm.people, fundPeople], now,
+    log: lap,
   });
   for (const ex of r.examples) lap(`    ${ex}`);
   // Keyed under the CANONICAL id as well as the raw one. Ratios are computed before
   // `canonicalizeCompanyIds` runs and applied after it, so a company whose id gets remapped
   // would silently keep its aged size — which is exactly what happened to Twitter: the
   // company edge stayed at ~319 while the correction sat unused under the old id.
+  //
+  // The key is `personId|entityId|startYear`, so the remap rewrites the middle segment
+  // rather than the whole key. Neither a person id nor an entity id contains a pipe.
   historicalRatios = new Map(r.ratios);
-  for (const [id, ratio] of r.ratios) {
-    const canonical = canonicalIds.get(id);
-    if (canonical !== undefined) historicalRatios.set(canonical, ratio);
+  for (const [key, ratio] of r.ratios) {
+    const parts = key.split('|');
+    if (parts.length !== 3) continue;
+    const canonical = canonicalIds.get(parts[1] as string);
+    if (canonical !== undefined) historicalRatios.set(`${parts[0]}|${canonical}|${parts[2]}`, ratio);
   }
 }
 

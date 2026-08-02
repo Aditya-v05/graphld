@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Affiliation, Entity, Person } from '../../src/types.js';
 import { currentEnd, knownAt } from '../../src/types.js';
-import { applyHistoricalRatios, fillMissingHeadcounts } from '../../src/pipeline/fill-sizes.js';
+import {
+  affiliationRatioKey, applyHistoricalRatios, fillMissingHeadcounts,
+} from '../../src/pipeline/fill-sizes.js';
 
 function aff(o: Partial<Affiliation> = {}): Affiliation {
   return {
@@ -113,7 +115,11 @@ describe('applyHistoricalRatios', () => {
       sized('company:name:twitter', 319),
       sized('company_function:company:name:twitter|engineering', 78),
     ]);
-    const out = applyHistoricalRatios([p], new Map([['company:name:twitter', 11]]));
+    // Keyed per span now: `personId|parentEntityId|startYear`. The slice folds onto its
+    // parent, which is what makes one correction cover both without a second lookup rule.
+    const out = applyHistoricalRatios([p], new Map([
+      [affiliationRatioKey('a', 'company:name:twitter', 2020), 11],
+    ]));
     expect(out[0]!.affiliations[0]!.sizeEst).toBe(3509);
     expect(out[0]!.affiliations[1]!.sizeEst).toBe(858);
     expect(out[0]!.affiliations[1]!.sizeBasis).toBe('recalled_historical');
@@ -121,11 +127,15 @@ describe('applyHistoricalRatios', () => {
 
   it('leaves a company with no correction alone', () => {
     const p = person('a', [sized('company:name:acme', 500)]);
-    expect(applyHistoricalRatios([p], new Map([['company:name:other', 5]]))[0]!.affiliations[0]!.sizeEst).toBe(500);
+    expect(applyHistoricalRatios([p], new Map([
+      [affiliationRatioKey('a', 'company:name:other', 2020), 5],
+    ]))[0]!.affiliations[0]!.sizeEst).toBe(500);
   });
 
   it('never scales down, since every accepted ratio is above 1', () => {
     const p = person('a', [sized('company:name:acme', 500)]);
-    expect(applyHistoricalRatios([p], new Map([['company:name:acme', 0.5]]))[0]!.affiliations[0]!.sizeEst).toBe(500);
+    expect(applyHistoricalRatios([p], new Map([
+      [affiliationRatioKey('a', 'company:name:acme', 2020), 0.5],
+    ]))[0]!.affiliations[0]!.sizeEst).toBe(500);
   });
 });
