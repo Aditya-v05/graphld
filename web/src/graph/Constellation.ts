@@ -77,7 +77,10 @@ export class Constellation {
   private readonly baseScale = new Map<string, number>();
   private linkMesh: THREE.LineSegments | null = null;
   private linkOrder: string[] = [];
+  /** Which link rows touch a node, so a drag can rewrite only those vertices. */
+  private readonly linksByNode = new Map<string, { index: number; end: 0 | 1 }[]>();
   private readonly halo: THREE.Sprite;
+  private haloNode: string | null = null;
   private disposed = false;
 
   /**
@@ -118,6 +121,8 @@ export class Constellation {
       .onNodeHover((n) => handlers.onHoverNode?.(n === null ? null : String((n as NodeDatum).id)))
       .onNodeClick((n) => handlers.onClickNode?.(n === null ? null : String((n as NodeDatum).id)))
       .onBackgroundClick(() => handlers.onClickNode?.(null))
+      .onNodeDrag((n) => this.moveNode(n as NodeDatum))
+      .onNodeDragEnd((n) => this.moveNode(n as NodeDatum))
       /**
        * No simulation, ever. `fx`/`fy`/`fz` pin outright and `cooldownTicks(0)` leaves no
        * tick to reset them on. Both, deliberately — the layout was decided in a pure
@@ -160,24 +165,36 @@ export class Constellation {
 
     this.graph.zoomToFit(0, 90);
 
-    /**
-     * Slow auto-orbit at rest, driven from the loop below rather than left to the library.
-     *
-     * `OrbitControls.autoRotate` only advances when something calls `controls.update()`,
-     * and whether the library does that on every frame is not something its published
-     * surface promises. Driving it from a loop we own makes it work by construction —
-     * and it is the same loop that already exists for ignition.
-     *
-     * Off entirely under `prefers-reduced-motion`: a slowly rotating particle field is
-     * close to a worst case for anyone who set that.
-     */
-    if (!this.reduced) {
-      const c = this.graph.controls() as { autoRotate?: boolean; autoRotateSpeed?: number };
-      c.autoRotate = true;
-      c.autoRotateSpeed = 0.32;
-      this.orbiting = true;
-      this.tick();
-    }
+    const c = this.graph.controls() as { autoRotate?: boolean; autoRotateSpeed?: number };
+    c.autoRotateSpeed = 0.32;
+    c.autoRotate = false;
+  }
+
+  /**
+   * Turn the slow auto-orbit on or off. Off by default.
+   *
+   * It was on permanently, which is wrong for the same reason autoplay is wrong: a graph
+   * you are trying to read should not be moving unless you asked it to. Reading a label
+   * while the thing drifts is genuinely irritating, and there was no way to stop it.
+   *
+   * Driven from the loop below rather than left to the library. `OrbitControls.autoRotate`
+   * only advances when something calls `controls.update()`, and whether `3d-force-graph`
+   * does that every frame is not something its published surface promises.
+   *
+   * Never enabled under `prefers-reduced-motion` — a slowly rotating particle field is
+   * close to a worst case for anyone who set that.
+   */
+  setOrbit(on: boolean): void {
+    const wanted = on && !this.reduced;
+    const c = this.graph.controls() as { autoRotate?: boolean };
+    c.autoRotate = wanted;
+    this.orbiting = wanted;
+    if (wanted) this.tick();
+  }
+
+  /** Whether auto-orbit can be offered at all. */
+  canOrbit(): boolean {
+    return !this.reduced;
   }
 
   /**
@@ -193,10 +210,18 @@ export class Constellation {
     const col = new Float32Array(links.length * 6);
     this.linkOrder = links.map((l) => l.key);
 
+    const remember = (nodeId: string, index: number, end: 0 | 1): void => {
+      const list = this.linksByNode.get(nodeId);
+      if (list === undefined) this.linksByNode.set(nodeId, [{ index, end }]);
+      else list.push({ index, end });
+    };
+
     links.forEach((l, i) => {
       const a = this.positions.get(l.source) ?? { x: 0, y: 0, z: 0 };
       const b = this.positions.get(l.target) ?? { x: 0, y: 0, z: 0 };
       pos.set([a.x, a.y, a.z, b.x, b.y, b.z], i * 6);
+      remember(l.source, i, 0);
+      remember(l.target, i, 1);
       col.set([
         this.linkActive.r, this.linkActive.g, this.linkActive.b,
         this.linkActive.r, this.linkActive.g, this.linkActive.b,
@@ -402,8 +427,42 @@ export class Constellation {
     }
   };
 
+  /**
+   * Follow a dragged node with everything attached to it.
+   *
+   * Taking over link rendering bought a no-rebuild hover, and cost this: link vertices are
+   * written once from the frozen layout, so a dragged node used to slide out from under its
+   * own edges and leave them behind. The library would have handled it, but only by
+   * rebuilding, which is the thing that made hover expensive in the first place.
+   *
+   * Rewriting two floats per attached edge is cheaper than either. Only the rows that touch
+   * this node are touched, found through an index built alongside the geometry.
+   */
+  private moveNode(n: NodeDatum): void {
+    const id = String(n.id);
+    const x = n.x ?? 0;
+    const y = n.y ?? 0;
+    const z = n.z ?? 0;
+    this.positions.set(id, { x, y, z });
+
+    const sprite = this.sprites.get(id);
+    if (sprite !== undefined) sprite.position.set(x, y, z);
+    if (this.haloNode === id) this.halo.position.set(x, y, z);
+
+    const rows = this.linksByNode.get(id);
+    if (rows === undefined || this.linkMesh === null) return;
+    const attr = this.linkMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    for (const { index, end } of rows) {
+      const o = index * 6 + end * 3;
+      arr[o] = x; arr[o + 1] = y; arr[o + 2] = z;
+    }
+    attr.needsUpdate = true;
+  }
+
   /** Park the halo under one node, or hide it. */
   setHalo(nodeId: string | null): void {
+    this.haloNode = nodeId;
     const mat = this.halo.material as THREE.SpriteMaterial;
     if (nodeId === null) {
       mat.opacity = 0;

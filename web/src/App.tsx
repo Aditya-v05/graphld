@@ -118,6 +118,7 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
   const [ready, setReady] = useState(false);
   const [run, setRun] = useState<RunState | null>(null);
   const [paused, setPaused] = useState(true);
+  const [rotating, setRotating] = useState(false);
   const sub = useRef<RunSubscription | null>(null);
 
   const hoveredNodeId = useUi((s) => s.hoveredNodeId);
@@ -307,7 +308,7 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
               >
                 {paused ? '▶ play' : '❚❚ pause'}
               </button>
-              {run.found.size === 0 && sub.current?.canSkip?.() === true && (
+              {run.found.size === 0 && (
                 <button
                   type="button"
                   className="replay ghost"
@@ -321,6 +322,19 @@ function Stage({ payload, autoplay }: { payload: GraphPayload; autoplay: boolean
             </span>
           </>
         )}
+        <button
+          type="button"
+          className={`replay ghost spin${rotating ? ' on' : ''}`}
+          aria-pressed={rotating}
+          title={rotating ? 'Stop rotating' : 'Rotate the graph'}
+          onClick={() => {
+            const next = !rotating;
+            setRotating(next);
+            graph.current?.setOrbit(next);
+          }}
+        >
+          ⟳
+        </button>
       </header>
 
       <LeadList

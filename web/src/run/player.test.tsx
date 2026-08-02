@@ -300,3 +300,34 @@ describe('seeking', () => {
     expect(h.firstAt('cost')).toBeNull();
   });
 });
+
+describe('controls before the recording has loaded', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /**
+   * The controls render immediately; the events arrive over a fetch. A click landing in
+   * that window used to be dropped silently, which made the buttons look dead — the exact
+   * "play doesn't work" symptom. Queueing the intent is handled in FixtureApi, but the
+   * handle it wraps must behave sanely when the queued intent is finally applied.
+   */
+  it('applies a queued seek and play together, in the right order', () => {
+    const seen: RunEvent[] = [];
+    const recording: RunEvent[] = [
+      { t: 0, type: 'stage', stage: 'load_targets' },
+      { t: 500, type: 'progress', scanned: 100, total: 100 },
+      { t: 1000, type: 'path_found', leadId: 'l1' },
+    ];
+    const h = replay(recording, (x) => seen.push(x), { speed: 1 });
+
+    // What FixtureApi does when a skip was requested before the fetch resolved.
+    const at = h.firstAt('path_found');
+    h.seekTo(Math.max(0, at! - 1));
+    h.play();
+
+    expect(seen.filter((e) => e.type === 'path_found')).toHaveLength(0);
+    expect(seen).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(seen.filter((e) => e.type === 'path_found')).toHaveLength(1);
+  });
+});

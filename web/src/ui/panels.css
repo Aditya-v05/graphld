@@ -251,3 +251,7 @@
 .replay.ghost { background: rgba(168,150,117,.16); color: var(--ink-2);
   border-color: var(--edge); }
 .replay.ghost:hover { background: rgba(168,150,117,.28); }
+
+.replay.spin { margin-left: 8px; padding: 3.5px 9px; }
+.replay.spin.on { background: rgba(95,140,125,.2); color: #3f7a68;
+  border-color: rgba(95,140,125,.42); }

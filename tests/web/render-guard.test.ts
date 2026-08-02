@@ -40,6 +40,22 @@ describe('renderer never rebuilds on hover', () => {
     expect(code).toMatch(/links:\s*\[\]/);
   });
 
+  /**
+   * Owning link rendering has a cost the library would otherwise absorb: a dragged node
+   * slides out from under its own edges unless something rewrites their vertices. The
+   * library's answer is a rebuild, which is what this whole file exists to prevent, so the
+   * drag handlers and their index have to stay.
+   */
+  it('follows a dragged node without rebuilding', () => {
+    expect(code, 'drag must be handled').toMatch(/onNodeDrag\s*\(/);
+    expect(code, 'and on release').toMatch(/onNodeDragEnd\s*\(/);
+    expect(code, 'via a per-node link index').toMatch(/linksByNode/);
+    const start = code.indexOf('moveNode(n: NodeDatum)');
+    expect(start).toBeGreaterThan(-1);
+    const body = code.slice(start, code.indexOf('\n  }', start));
+    expect(body, 'and by writing buffers, not rebuilding').not.toMatch(/refresh|new THREE\./);
+  });
+
   it('allocates no colour or vector objects inside the emphasis pass', () => {
     const start = code.indexOf('applyEmphasis');
     expect(start).toBeGreaterThan(-1);

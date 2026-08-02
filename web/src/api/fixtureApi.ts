@@ -65,8 +65,16 @@ export class FixtureApi implements GraphldApi {
   ): RunSubscription {
     let cancelled = false;
     let handle: ReplayHandle | null = null;
-    /** Honoured when the recording finishes loading, if play was pressed before then. */
+    /**
+     * Intent expressed before the recording finished loading.
+     *
+     * The controls render immediately but the events arrive over a fetch, so a click can
+     * land while `handle` is still null. Dropping it made the buttons look dead; queueing
+     * it and telling the caller about the state change keeps them truthful.
+     */
     let wantedPlaying = false;
+    let wantedSkip = false;
+    const notify = (paused: boolean): void => onStateChange?.(paused);
 
     void fetch('/fixtures/events.jsonl')
       .then(async (res) => {
@@ -79,7 +87,11 @@ export class FixtureApi implements GraphldApi {
           targetMs: this.replaySeconds * 1000,
           ...(onStateChange === undefined ? {} : { onStateChange }),
         });
-        if (wantedPlaying) handle.play();
+        if (wantedSkip) {
+          const at = handle.firstAt('path_found');
+          if (at !== null) handle.seekTo(Math.max(0, at - 1));
+        }
+        if (wantedPlaying || wantedSkip) handle.play();
       })
       .catch((e: unknown) => {
         if (cancelled) return;
@@ -88,20 +100,24 @@ export class FixtureApi implements GraphldApi {
 
     return {
       stop: () => { cancelled = true; handle?.stop(); },
-      play: () => { wantedPlaying = true; handle?.play(); },
-      pause: () => { wantedPlaying = false; handle?.pause(); },
+      play: () => {
+        wantedPlaying = true;
+        if (handle === null) notify(false);
+        else handle.play();
+      },
+      pause: () => {
+        wantedPlaying = false;
+        if (handle === null) notify(true);
+        else handle.pause();
+      },
       toggle: () => {
-        if (handle === null) { wantedPlaying = !wantedPlaying; return; }
+        if (handle === null) { wantedPlaying = !wantedPlaying; notify(!wantedPlaying); return; }
         handle.toggle();
       },
       isPaused: () => handle?.isPaused() ?? !wantedPlaying,
-      canSkip: () => {
-        if (handle === null) return false;
-        const at = handle.firstAt('path_found');
-        return at !== null && at > 0;
-      },
+      canSkip: () => handle === null || (handle.firstAt('path_found') ?? 0) > 0,
       skipToFirstFind: () => {
-        if (handle === null) return;
+        if (handle === null) { wantedSkip = true; notify(false); return; }
         const at = handle.firstAt('path_found');
         // Land just BEFORE the first find, so it ignites normally rather than arriving in a
         // burst with everything the seek passed over.
