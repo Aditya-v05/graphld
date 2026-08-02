@@ -132,6 +132,56 @@ than treating the new number as a regression.
 Persisting entities is also the precondition for incremental scoring: skipping fetches is
 only safe once the knowledge those fetches produced outlives them.
 
+## The retry: acceptance criterion first, and it is not met yet
+
+Second attempt, run the right way round — build the harness, then chase the number.
+
+`--rescore` now skips fetching a profile the store already holds while recomputing every
+score, and a fresh run from the same baseline database is the thing it has to match. Two
+fresh runs from one baseline are byte-identical, so the bar is real.
+
+Progress against it, measured each time rather than argued:
+
+| state | leads | rows differing from fresh |
+|---|---|---|
+| before entity persistence | 58 | 53 |
+| + entities persisted, people stored sized | 32 | 76 |
+| + people stored as normalised (unsized, uncanonicalised) | 75 | 61 |
+| + people reordered into sample order | 75 | 53 |
+
+Fresh gives 76.
+
+### What the instruments showed
+
+Dumping the people and the entity map exactly as scoring sees them, and diffing, is what
+finally located it — every earlier round was a hypothesis, and every hypothesis was wrong.
+
+- The entity map is fine: **13 of 25,784** lines differ.
+- The people are the same 4,852, with the same ids, and no one is missing.
+- But **2,775 of them carried different affiliation SIZES**. Citi came out at 407,598 fresh
+  and 418,244 on reuse — 2.6%, applied uniformly to every affiliation of that entity. That
+  is the `fillHistoricalSizes` last-writer-wins ordering, and 2.6% across thousands of
+  affiliations is easily enough to move leads across the display floor. An earlier reading of
+  "0.35% on one row" badly understated it, because only one row had been looked at.
+- And **837 carried different entity IDS**, which is a separate cause.
+
+### What remains, precisely
+
+Normalising the people into CSV sample order took the size differences from 2,775 to 1,957
+and is worth keeping — it makes the pipeline order-independent by construction rather than by
+finding every order-sensitive site, and it avoids changing which affiliation wins, which is a
+scoring decision. Taking the maximum ratio was tried and moved 75 leads to 62.
+
+The remaining blocker is the entity ids. `canonicalIds` comes from
+`companyCanonicalIds(pages, …)`, and `pages` are the company pages this run fetched, chosen
+from urls found in the RAW profile payloads. Skipping profile fetches means fewer pages,
+which means a different canonical mapping, which renames entities underneath everything else.
+Persisting entities fixed the headcounts; it did not persist the MAPPING.
+
+So the next step is to make the canonical mapping independent of what this run happened to
+fetch — either persist it, or derive it from stored entities. Until then `--rescore` gives 75
+where fresh gives 76, and reuse stays off.
+
 ## Two things to carry into the retry
 
 1. Every hypothesis in this investigation was wrong, and each was disproved by measuring

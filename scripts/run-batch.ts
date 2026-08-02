@@ -30,6 +30,7 @@ import { fetchBudget, gateExpansion, investorFundCandidates } from './../src/pip
 import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
 import { loadEntities, loadPeople, saveEntities, savePeople } from '../src/store/people.js';
+import { planReuse, rosterFingerprint } from '../src/pipeline/incremental.js';
 import { openDb } from '../src/store/db.js';
 import { logPrediction, predictionRowsFor } from '../src/store/predictions.js';
 import { loadAliases, normalizeEntityName, parentOf } from '../src/entities.js';
@@ -71,6 +72,13 @@ const expandFunds = process.argv.includes('--funds');
 // too-small shared employer scores too high, the aged figure inflates every historical edge.
 // `--aged-sizes` restores the old behaviour for comparison.
 const useHistorical = !process.argv.includes('--aged-sizes');
+/**
+ * Recompute every score, but still skip refetching a profile the store already holds and
+ * considers fresh. This is the acceptance harness for reuse: if `--rescore` does not
+ * reproduce a fresh run byte for byte, the stored inputs are not equivalent to fetched ones
+ * and no amount of caching on top of them is safe.
+ */
+const forceRescore = process.argv.includes('--rescore');
 
 const t0 = Date.now();
 const lap = (msg: string): void => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`);
@@ -150,8 +158,39 @@ lap(
 // Batching cuts start fees; concurrency cuts wall-clock. Both apply — see pool.ts for why
 // the "Apify queues concurrent runs" note was wrong for this account.
 phase('load_targets');
-const batches = chunk(sample.map((r) => r.linkedinUrl), batchSize);
-lap(`fetching ${sample.length} profiles in ${batches.length} batches, ${concurrency} at a time`);
+
+const storedExternal = new Map<string, Person>();
+if (forceRescore) for (const p of loadPeople(db, 'external')) storedExternal.set(p.id, p);
+const fingerprint = rosterFingerprint(internalRaw);
+const preIndex = new PersonIndex<Person>();
+for (const p of storedExternal.values()) preIndex.add(p, p);
+
+const plan = planReuse(sample, {
+  idOf: (r) => preIndex.find(r.linkedinUrl)?.id ?? null,
+  storedProfile: (id) => storedExternal.get(id),
+  scoredKeys: new Set<string>(),
+  configVersion: cfg.version,
+  rosterFingerprint: fingerprint,
+  now,
+  ttlDays: app.ttlDays,
+  force: true,
+});
+if (forceRescore) lap(`plan: ${plan.skipFetch.size} already held, ${plan.rescore.length} to score`);
+
+/**
+ * A profile the store already holds and considers fresh does not need fetching again.
+ *
+ * Held profiles are merged back in below, so scoring still sees the whole list — the only
+ * thing skipped is the provider round trip and the money it costs.
+ */
+const toFetch = forceRescore
+  ? sample.filter((r) => {
+      const id = preIndex.find(r.linkedinUrl)?.id;
+      return id === undefined || !plan.skipFetch.has(id);
+    })
+  : sample;
+const batches = chunk(toFetch.map((r) => r.linkedinUrl), batchSize);
+lap(`fetching ${toFetch.length} profile(s) in ${batches.length} batches, ${concurrency} at a time`);
 let done = 0;
 const rawBatches = await mapLimit(batches, concurrency, async (urls) => {
   const out = await harvest.profiles(urls).catch((e: unknown) => {
@@ -174,6 +213,42 @@ lap(`fetched ${targetRaw.length} profile records`);
 const targetNorm = await normalizeHarvestProfiles(targetRaw, {
   side: 'external', aliases, llm, fetchedAt,
 });
+if (forceRescore) {
+  const held = [...storedExternal.values()].filter((p) => plan.skipFetch.has(p.id));
+
+  /**
+   * Present people in the order the CSV lists them, not the order they happened to arrive.
+   *
+   * Several later steps are order-sensitive and none of them advertises it. The clearest is
+   * `fillHistoricalSizes`, which does `ratios.set(entityId, …)` once per affiliation, last
+   * writer wins — a company has many affiliations, each with its own aged figure, so
+   * whichever is seen last decides the correction for everyone. Appending held profiles
+   * after fetched ones moved Citi from 407,598 to 418,244, 2.6%, across 2,775 people.
+   *
+   * Fixing each site individually means finding them all, and changing which affiliation
+   * wins is a scoring decision — taking the maximum was tried and moved 75 leads to 62.
+   * Normalising the order costs nothing and makes the whole pipeline order-independent by
+   * construction, because sample order is what a fresh run produces anyway.
+   */
+  const merged = new Map<string, Person>();
+  for (const p of [...targetNorm.people, ...held]) merged.set(p.id, p);
+  const ordered: Person[] = [];
+  const seen = new Set<string>();
+  const byUrl = new PersonIndex<Person>();
+  for (const p of merged.values()) byUrl.add(p, p);
+  for (const row of sample) {
+    const p = byUrl.find(row.linkedinUrl);
+    if (p === undefined || seen.has(p.id)) continue;
+    seen.add(p.id);
+    ordered.push(p);
+  }
+  // Anyone the CSV cannot address still has to be scored; append them deterministically.
+  for (const p of [...merged.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+    if (!seen.has(p.id)) { seen.add(p.id); ordered.push(p); }
+  }
+  targetNorm.people = ordered;
+  lap(`  merged ${held.length} held profile(s), reordered ${ordered.length} to sample order`);
+}
 lap(`normalized ${targetNorm.people.length} targets (${targetNorm.skipped} provider failures)`);
 
 // ---- size the companies that appear on BOTH sides ----
@@ -322,8 +397,21 @@ if (fundIntermediates.length > 0) lap(`scoring with ${fundIntermediates.length} 
  * externals here cannot repeat the conversion that once turned one of our own investors
  * into a target and collapsed his edge from 0.85 to 0.34.
  */
-savePeople(db, [...targets, ...fundIntermediates]);
-lap(`persisted ${targets.length} target(s) and ${fundIntermediates.length} intermediate(s)`);
+/**
+ * Store people exactly as normalised — not sized, and not canonicalised.
+ *
+ * Both are DERIVED per run, and persisting either makes a reused profile stop being
+ * equivalent to a freshly fetched one, which is the single property reuse depends on.
+ *
+ * Sizing, because `applyHistoricalRatios` multiplies `sizeEst`: reusing an already-sized
+ * person multiplies it twice, companies look bigger, the size factor collapses. Measured
+ * when this was wrong, twice: 75 leads became 31.
+ *
+ * Canonical ids, because `canonicalIds` is derived from the company set THIS run happened
+ * to see, so a person canonicalised under one run's mapping can be wrong under the next.
+ */
+savePeople(db, [...targetNorm.people, ...fundPeople]);
+lap(`persisted ${targetNorm.people.length} target(s) and ${fundPeople.length} intermediate(s), as normalised`);
 
 /**
  * Persist what the run learned about companies.
@@ -379,6 +467,32 @@ const accounting = {
   reachable: 0,
 };
 let scored = 0;
+/** Diagnostic: the people exactly as scoring will see them. */
+const dumpPeople = arg('dump-people');
+if (dumpPeople !== undefined) {
+  const rows = [...internal, ...targets, ...fundIntermediates]
+    .map((p) => {
+      const affs = [...p.affiliations]
+        .map((a) => `${a.entityId}@${a.sizeEst ?? ''}`)
+        .sort()
+        .join(',');
+      return `${p.id}\t${p.affiliations.length}\t${affs}`;
+    })
+    .sort();
+  writeFileSync(dumpPeople, `${rows.join('\n')}\n`);
+  lap(`dumped ${rows.length} people to ${dumpPeople}`);
+}
+
+/** Diagnostic: the entity map exactly as scoring will see it. */
+const dumpEntities = arg('dump-entities');
+if (dumpEntities !== undefined) {
+  const rows = [...entityMap.values()]
+    .map((e) => `${e.id}\t${e.headcountCurrent ?? ''}\t${e.kind}`)
+    .sort();
+  writeFileSync(dumpEntities, `${rows.join('\n')}\n`);
+  lap(`dumped ${rows.length} entities to ${dumpEntities}`);
+}
+
 phase('scoring');
 
 for (const row of sample) {
