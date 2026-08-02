@@ -29,7 +29,7 @@ import { findBestPaths } from '../src/path/search.js';
 import { fetchBudget, gateExpansion, investorFundCandidates } from './../src/pipeline/expand.js';
 import { rankPaths } from '../src/path/rank.js';
 import { renderPath, type NameLookup } from '../src/path/render.js';
-import { loadEntities, loadPeople } from '../src/store/people.js';
+import { loadEntities, loadPeople, savePeople } from '../src/store/people.js';
 import { openDb } from '../src/store/db.js';
 import { logPrediction, predictionRowsFor } from '../src/store/predictions.js';
 import { loadAliases, normalizeEntityName, parentOf } from '../src/entities.js';
@@ -264,6 +264,22 @@ const fundIntermediates = fundPeople.length === 0 ? [] : applyHistoricalRatios(e
   correct(canonicalizeCompanyIds(fundPeople, canonicalIds)), entityMap, now, cfg.entity.functionShare,
 ), historicalRatios);
 if (fundIntermediates.length > 0) lap(`scoring with ${fundIntermediates.length} fund intermediate(s)`);
+
+/**
+ * Persist everyone this run actually looked at.
+ *
+ * The batch driver fetched 4,426 target profiles and kept them in memory only, so the
+ * store held our 168 plus whatever an earlier stage had left behind. That was survivable
+ * while the output was a CSV — the CSV carries names inline — and became a real defect the
+ * moment predictions started being logged: a prediction references people by id, and 70 of
+ * the first 75 logged pointed at people the store had never heard of.
+ *
+ * `savePeople` pins `side` to internal where a row already says internal, so writing
+ * externals here cannot repeat the conversion that once turned one of our own investors
+ * into a target and collapsed his edge from 0.85 to 0.34.
+ */
+savePeople(db, [...targets, ...fundIntermediates]);
+lap(`persisted ${targets.length} target(s) and ${fundIntermediates.length} intermediate(s)`);
 
 // ONE index, every identifier form, and it counts its own misses.
 //

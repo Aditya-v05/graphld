@@ -299,12 +299,27 @@ Expect `reachable: 75`, `dustCount: 4330`, and 2 / 9 / 8 / 56 across the bands.
   CSV and discarded every `Edge`. The 19 rows that make pair grading unmeasurable are all
   single-target CLI lookups. Logging added to `run-batch.ts`; a CSV is not a substitute,
   because it flattens hops into columns and drops `factors` entirely.
-- **Consequence: the 75 Blitzy leads cannot be exported without re-running the scorer.**
-  The 834MB disk cache means a re-run is compute-only rather than paid, but the original
-  `--sample`/`--seed` are unknown and guessing them spends Apify budget on a wrong answer.
-  Fixtures are generated from the 19 real CLI predictions in `data/graphld.db` instead — 5
-  leads, 3 reachable targets, real `factors`, one link genuinely shared by two leads. Enough
-  to build Tasks 3-7 against; swap the file when the Blitzy run is regenerated.
+- **Re-run done, and it reproduced byte-for-byte.** `--sample 5000 --seed 1 --funds`
+  against `blitzy2.db`: 44 seconds, entirely from the 834MB cache, no network. `paths.csv`
+  came out identical to the committed `blitzy-leads.csv`, which is the strongest available
+  evidence that neither the band move nor anything else in this build changed a score.
+  Because the sample exceeded the 4,426 rows, `--seed` never mattered.
+- **`run-batch` also never PERSISTED the people it fetched.** Found immediately after the
+  first re-run: 70 of the 75 logged predictions pointed at people the store had never heard
+  of. The driver fetched 4,426 target profiles into memory and saved none of them — the
+  6,561 externals already in `blitzy2.db` were left over from an unrelated stage-2 colleague
+  run. Survivable while the output was a CSV, which carries names inline; fatal the moment
+  predictions are logged, since a prediction references people by id. `savePeople` added for
+  targets and fund intermediates. It pins `side` to internal where a row already says
+  internal, so this cannot repeat the conversion that once turned one of our own investors
+  into a target and dropped his edge from 0.85 to 0.34.
+- **Fixture is the real run**: 75 leads, 158 nodes (32 champions, 45 entities, 6 bridges,
+  75 targets), 128 links of which **23 carry more than one lead**, 4,351 dust, bands
+  2/9/8/56, 62 one-hop and 13 two-hop, 396kb, no email anywhere.
+- The real `factors` map has **twelve** keys, not the ten the spec listed —
+  `corroboratingEdges` and `standalone` are also present. The ledger iterates
+  `Object.entries` rather than a fixed list, so this needs no web change, which is the
+  reason that rule is in the plan.
 - **Scaffolded `web/` by hand** rather than `npm create vite`, which prompts. Same output,
   no interactivity. Installed `3d-force-graph` 1.80.0, `three` 0.169.0, react 18.3.1.
 - **`workspaces` is `["web"]`, not `[".", "web"]`** — npm rejects `"."` as a workspace.
