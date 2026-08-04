@@ -38,3 +38,10 @@ yarn-error.log*
 !.vscode/settings.json
 .superpowers/
 fixtures/web/
+
+# The web UI. Kept on disk so it still runs locally, but out of the repo —
+# graphld in git is the pipeline. `web/README.md` documents how to run it.
+web/
+src/web/
+tests/web/
+scripts/export-web-fixtures.ts
