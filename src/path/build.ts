@@ -130,9 +130,14 @@ function buildBridgeEdge(from: Person, to: Person, cfg: ScoringConfig, now: Year
 
 /** `-Σ log(p)` over a path's edges. Ranking by the product of probabilities
  * is exactly shortest-path once expressed this way (design §8): a strong
- * one-hop (`0.7`) beats a decent two-hop (`0.6 × 0.6 = 0.36`) with no
- * hand-tuned hop penalty, and relaxing the hop cap later does not change
- * the algorithm.
+ * one-hop (`0.7`) beats a decent two-hop (`0.6 × 0.6 = 0.36`), and relaxing
+ * the hop cap later does not change the algorithm.
+ *
+ * This comment used to claim there was "no hand-tuned hop penalty". That stopped being
+ * true when `extra_hop_penalty` was added to `findBestPaths` and not here, leaving two
+ * builders that scored the same two-hop pair differently — `graphld lookup` returned a
+ * figure 33% higher than the batch did. The penalty now applies in both places, from the
+ * one config value, so there is a single rule to argue about.
  */
 export function pathCost(p: Path): number {
   return -p.edges.reduce((sum, e) => sum + Math.log(e.probability), 0);
@@ -186,7 +191,10 @@ export function buildPaths(input: BuildInput): Path[] {
       const secondEdge = scoreColleague(internalCandidates[0]!, cfg, now);
 
       paths.push({
-        score: bridgeEdge.probability * secondEdge.probability,
+
+        score: bridgeEdge.probability * secondEdge.probability
+
+          * hopPenalty([bridgeEdge, secondEdge], cfg, now),
         edges: [bridgeEdge, secondEdge],
       });
     }
@@ -194,4 +202,43 @@ export function buildPaths(input: BuildInput): Path[] {
 
   paths.sort((a, b) => b.score - a.score);
   return paths;
+}
+
+/**
+ * What a path pays for needing a middle person.
+ *
+ * One rule, used by both builders. It used to be applied in `findBestPaths` and not here, so
+ * `graphld lookup` reported a two-hop pair 33% above what the batch did for the same pair —
+ * the same "two opinions about one number" defect the score bands had.
+ *
+ * The FINAL hop sets the rate, and what matters is whether it reaches the present. A bridge
+ * who sits with the target this week is a same-team ask; a co-inventor from 2011 is a favour.
+ * The model charged both the same quarter.
+ *
+ * Deliberately keyed on the overlap reaching `now` rather than on the edge KIND. The first
+ * attempt tested `kind === 'colleague'`, which reads correctly and never fires where it
+ * matters: `findBestPaths` — which is what the batch and stage 2 both use — emits `entity`
+ * edges throughout, and a live relationship shows up there as an entity overlap whose window
+ * ends this year, not as a colleague edge. `buildPaths` is the only producer of the colleague
+ * kind, so keying on it silently exempted nothing.
+ *
+ * An unknown overlap end is treated as historical. Absence of evidence that a tie is live is
+ * not evidence that it is.
+ */
+export function hopPenalty(
+  edges: readonly Edge[],
+  cfg: ScoringConfig,
+  now: YearMonth,
+): number {
+  const extra = edges.length - 1;
+  if (extra <= 0) return 1;
+  const last = edges[edges.length - 1];
+  if (last === undefined) return 1;
+
+  const ev = last.evidence;
+  const live = ev.kind === 'colleague'
+    || (ev.kind === 'entity' && (ev.overlapTo?.year ?? 0) >= now.year);
+
+  const rate = live ? cfg.extraHopPenaltyCurrentColleague : cfg.extraHopPenalty;
+  return Math.pow(rate, extra);
 }

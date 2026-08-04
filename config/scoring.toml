@@ -383,3 +383,20 @@ either_short = 0.6
 # recorded in config so it can be replaced by a measured figure once predictions have
 # outcomes to join against (see src/store/predictions.ts).
 extra_hop_penalty = 0.75
+
+# ...unless the bridge works with the target RIGHT NOW.
+#
+# That handoff cost is real but it is not flat, and the model was charging one rate for two
+# very different favours. Asking someone to introduce a person sitting in their own org this
+# week is not the same ask as chasing a co-inventor from 2011.
+#
+# A `colleague` edge means exactly present-day co-membership, so it is the case where the
+# handoff is close to free. Every stage-2 path ends in one by construction — the bridge is
+# found inside the target's own company — while a fund route ends in a historical entity edge
+# and keeps paying full price.
+#
+# 1.0 rather than something in between, because the alternative is inventing a second
+# unfitted constant to sit beside the first. Measured on the real run: the five stage-2 leads
+# move 0.26/0.25/0.25/0.20/0.19 to 0.35/0.33/0.33/0.27/0.25, six near-misses clear the floor,
+# and the batch's fund routes are untouched.
+extra_hop_penalty_current_colleague = 1.0
