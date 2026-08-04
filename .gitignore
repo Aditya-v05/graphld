@@ -45,3 +45,9 @@ web/
 src/web/
 tests/web/
 scripts/export-web-fixtures.ts
+
+# Run data and the session transcript are tracked DELIBERATELY, on a private repo.
+# See data/runs/README.md — this must not become public.
+!data/runs/*.csv
+!data/runs/*.md
+!docs/transcript/*.jsonl
