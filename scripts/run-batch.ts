@@ -6,12 +6,25 @@
  * (40,000 profile scrapes, ~$160, ~11 hours, spent building the weakest edge in the
  * system) and for what stage 2 adds.
  *
+ * Runs BOTH stages. Stage 1 scores our roster directly against every target; stage 2 then
+ * takes the targets nobody here shares any history with and looks for a bridge inside the
+ * target's own company. Stage 2 used to be a separate command, so the list it needs was
+ * computed on every run and acted on never — 999 of 4,426 people stayed unreachable.
+ *
  * Usage:
  *   npx tsx scripts/run-batch.ts --csv <file> --db <index.db> [--sample 500] [--seed 1]
  *                                [--out <dir>] [--concurrency 10] [--batch 25]
+ *                                [--funds] [--rescore] [--aged-sizes]
+ *                                [--no-stage2] [--stage2-max-spend 30]
+ *
+ * Stage 2 scrapes, so it costs money. Apollo discovery is free and runs first, which means
+ * the estimate is exact rather than a guess: it stops before spending when the figure exceeds
+ * `--stage2-max-spend`, and stage 1's output is already written and unaffected either way.
  */
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Edge, Entity, Path, Person } from '../src/types.js';
 import { HarvestClient } from '../src/providers/harvest.js';
 import { DiskCache } from '../src/providers/cache.js';
@@ -81,6 +94,12 @@ const useHistorical = !process.argv.includes('--aged-sizes');
  * and no amount of caching on top of them is safe.
  */
 const forceRescore = process.argv.includes('--rescore');
+// Stage 2 runs automatically once stage 1 is done: the targets nobody on our side shares any
+// history with need a BRIDGE, and computing that list and then not pursuing it was leaving
+// 999 of 4,426 people permanently unreachable. `--no-stage2` skips it; `--stage2-max-spend`
+// caps what it may scrape.
+const skipStage2 = process.argv.includes('--no-stage2');
+const stage2MaxSpend = arg('stage2-max-spend') ?? '30';
 
 const t0 = Date.now();
 const lap = (msg: string): void => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${msg}`);
@@ -773,3 +792,45 @@ writeFileSync(join(outDir, 'unreachable.csv'), unreach.join('\n'));
 
 lap(`wrote ${outDir}/by-target.md, ${outDir}/by-champion.md, ${outDir}/paths.csv, ${outDir}/unreachable.csv`);
 console.log(`\n${hits.length} path(s) above the display floor of ${app.displayFloor}.`);
+
+/**
+ * Stage 2, in the same command.
+ *
+ * Stage 1 can only reach a target our own side already shares history with. The rest — 999
+ * of 4,426 on the real run — need a third person who knows someone here and sits close to the
+ * target. That list was being written to unreachable.csv and then never acted on, so those
+ * people stayed unreachable no matter how many times the batch was re-run.
+ *
+ * Invoked as a child process rather than merged in. Stage 2 is a complete, working program
+ * with its own clients, discovery, sizing and rendering; folding 350 lines of it into this
+ * file would mean two copies of the same logic, and today has already produced two path
+ * builders and two band definitions that drifted apart. One implementation, composed.
+ *
+ * It gates its own spending — Apollo discovery is free, so it knows the exact scrape cost
+ * before paying it and stops rather than proceeds when that exceeds the cap.
+ */
+if (skipStage2) {
+  lap('stage 2 skipped (--no-stage2)');
+} else if (accounting.noOverlap.length === 0) {
+  lap('stage 2 not needed — every target shared something with our side');
+} else {
+  const stage2Out = join(outDir, 'stage2');
+  lap(`\n--- stage 2: ${accounting.noOverlap.length} target(s) only a bridge can reach ---`);
+  const r = spawnSync(process.execPath, [
+    ...process.execArgv,
+    fileURLToPath(new URL('run-stage2.ts', import.meta.url)),
+    '--targets', join(outDir, 'unreachable.csv'),
+    '--db', dbPath,
+    '--out', stage2Out,
+    '--max-spend', stage2MaxSpend,
+  ], { stdio: 'inherit', env: process.env });
+
+  if (r.status === 2) {
+    lap('stage 2 stopped at its spend cap — raise --stage2-max-spend to proceed');
+  } else if (r.status !== 0) {
+    // Stage 1's results are already written and valid; a stage-2 failure must not discard them.
+    lap(`stage 2 exited ${r.status ?? 'on a signal'} — stage 1 output above is unaffected`);
+  } else {
+    lap(`stage 2 done — see ${stage2Out}/bridges.md`);
+  }
+}

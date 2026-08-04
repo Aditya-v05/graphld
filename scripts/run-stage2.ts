@@ -70,6 +70,13 @@ const limit = Number(arg('limit') ?? 0);          // 0 = all
 const sliceCap = Number(arg('slice') ?? 50);      // people per target's team slice
 const outDir = arg('out') ?? 'out-stage2';
 const concurrency = Number(arg('concurrency') ?? 8);
+/**
+ * Refuse to scrape past this, in dollars. Stage 2 now runs automatically at the end of a
+ * batch, so nothing stands between a big target list and a big invoice except this. Apollo
+ * discovery is free and happens first, so the estimate below is exact rather than a guess —
+ * the run stops before spending, not after.
+ */
+const maxSpend = Number(arg('max-spend') ?? 30);
 
 const t0 = Date.now();
 const lap = (m: string): void => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
@@ -139,11 +146,26 @@ const slices = await mapLimit(targetRows, 4, async (row): Promise<Slice> => {
 const withTeam = slices.filter((s) => s.urls.length > 0);
 const allUrls = [...new Set(withTeam.flatMap((s) => s.urls))];
 lap(`Apollo found teams for ${withTeam.length}/${targetRows.length} targets → ${allUrls.length} distinct people to scrape`);
-lap(`  estimated scrape cost: $${((allUrls.length / 1000) * 4).toFixed(2)} at $4/1k`);
+const estimate = (allUrls.length / 1000) * 4;
+lap(`  estimated scrape cost: $${estimate.toFixed(2)} at $4/1k`);
 
 if (allUrls.length === 0) {
   lap('nothing to scrape — stopping');
   process.exit(0);
+}
+
+/**
+ * Stop before spending, not after.
+ *
+ * Apollo discovery is free and has already run, so this estimate is exact rather than a
+ * guess. Stage 2 is now invoked automatically at the end of a batch, which means nothing
+ * else stands between a large target list and a large invoice.
+ */
+if (estimate > maxSpend) {
+  lap(`STOPPING: $${estimate.toFixed(2)} exceeds --max-spend $${maxSpend.toFixed(2)}. Nothing scraped.`);
+  lap(`  Re-run with --max-spend ${Math.ceil(estimate)} to proceed, or --limit N for fewer targets.`);
+  lap('  Already-cached urls cost nothing, so repeating a run you have paid for comes in far under.');
+  process.exit(2);
 }
 
 // ---- 2. scrape the bridges, batched and concurrent ----
